@@ -41,8 +41,16 @@ for license in "$ROOT"/third_party/*/LICENSE; do
   install -D -m 0644 "$license" "$PREFIX/share/zero-os/third_party/$component/LICENSE"
 done
 install -d "$PREFIX/libexec/zero-os"
-install -m 0755 "$ROOT"/scripts/{diagnose,setup-usb-gadget,setup-hardware}.sh "$PREFIX/libexec/zero-os/"
+install -m 0755 "$ROOT"/scripts/{diagnose,set-profile,setup-usb-gadget,setup-usb-host,setup-hardware}.sh "$PREFIX/libexec/zero-os/"
 install -d /etc/zero-os
+# Runtime config: keep an existing one (it holds the active profile).
+if [[ ! -f /etc/zero-os/zero-os.conf ]]; then
+  install -m 0644 "$ROOT"/config/zero-os.conf /etc/zero-os/zero-os.conf
+else
+  cp -a /etc/zero-os/zero-os.conf /etc/zero-os/zero-os.conf.bak.$(date +%s)
+  install -m 0644 "$ROOT"/config/zero-os.conf /etc/zero-os/zero-os.conf.new
+  echo "Existing /etc/zero-os/zero-os.conf kept (backup alongside); new default at /etc/zero-os/zero-os.conf.new"
+fi
 
 # Back up any existing unit before replacing it.
 if [[ -f /etc/systemd/system/zero-os.service ]] &&

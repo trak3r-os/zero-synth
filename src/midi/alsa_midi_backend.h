@@ -20,6 +20,16 @@ public:
     bool sendSysEx(const std::vector<std::uint8_t>& frame) override;
     std::string name() const override { return "alsa-midi"; }
 
+    // Standalone profile: connect a remote (e.g. Tracker) sequencer port to
+    // our input — remote -> ZERO-OS. Idempotent: an existing connection is
+    // kept (ALSA returns -EBUSY, treated as success).
+    bool connectFrom(int client, int port);
+    // Connect our output to a remote port — ZERO-OS -> remote (feedback /
+    // TRACK3R LINK SysEx). Same -EBUSY handling.
+    bool connectTo(int client, int port);
+    void disconnectFrom(int client, int port);
+    void disconnectTo(int client, int port);
+
 private:
     _snd_seq* seq_ = nullptr;
     int port_ = -1;

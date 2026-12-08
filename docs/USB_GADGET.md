@@ -25,4 +25,7 @@ unbinding it. The direct USB SSH bench uses the USB Ethernet profile.
   before claiming compatibility. Track results in
   `docs/DEVELOPMENT_STATUS.md`.
 
-Never use the same OTG controller as host and gadget at once.
+Never use the same OTG controller as host and gadget at once. To use the Pi
+Zero as a USB **host** instead (Tracker plugged into the OTG data port), switch
+to the `standalone` profile with `scripts/set-profile.sh --apply standalone`
+plus a reboot — see [USB host mode](USB_HOST.md).

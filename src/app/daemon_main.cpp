@@ -5,13 +5,28 @@
 // the audio path. CC 21..24 map to the active engine's four macros
 // (stable parameter IDs 21..24), CC 7 to its VOLUME descriptor.
 //
+// Profiles (see docs/USB_HOST.md / docs/USB_GADGET.md):
+//   audioface  (default) — Pi Zero is a USB gadget plugged into the rpi-audio
+//               Audioface (Pi 5 USB host). PCM comes from --pcm / ZERO_PCM.
+//   standalone — Pi Zero is the USB HOST; the Polyend Tracker (TRACK3R-OS) is
+//               plugged into the OTG data port and enumerated as UAC2 + USB
+//               MIDI device. The Tracker's PCM and MIDI port are auto-detected
+//               by stable identity (never by card index) unless overridden in
+//               the config file. "No Tracker" is a recoverable device error:
+//               the control thread retries with exponential backoff, counts
+//               and reports attempts, and never crashes or spins. On disconnect
+//               all voices are released (no stuck notes).
+//
 // Usage: zero-os-daemon [--engine <id>] [--preset <file.json>] [--seconds N]
-//                       [--out <file.wav>] [--pcm <alsa-device>] [--midi-channel N] [--panel]
+//                       [--out <file.wav>] [--pcm <alsa-device>] [--midi-channel N]
+//                       [--config <zero-os.conf>] [--profile audioface|standalone]
+//                       [--panel] [--no-link] [--offline | --require-alsa]
 // --panel runs the local OLED panel (GPIO4/14/17 encoder+key, I2C-1 SSD1306
 // 0x3C) on its own worker thread, off the audio path. Skipped silently on
 // hosts without GPIO/I2C.
 #include "audio/alsa_backend.h"
 #include "audio/offline_backend.h"
+#include "core/app_config.h"
 #include "core/engine_registry.h"
 #include "core/midi_event_queue.h"
 #include "link/track3r_link.h"
@@ -21,13 +36,16 @@
 #include "ui/panel_model.h"
 #include "ui/panel_worker.h"
 #include "ui/ssd1306.h"
+#include "usb/reconnect.h"
+#include "usb/tracker_discovery.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstdlib>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -46,10 +64,20 @@ std::string readTextFile(const std::string& path) {
     return ss.str();
 }
 
-ParameterId findVolumeParamId(SynthEngine& engine) {
+[[maybe_unused]] ParameterId findVolumeParamId(SynthEngine& engine) {
     for (const auto& d : engine.parameterDescriptors())
         if (d.name == "VOLUME") return d.id;
     return 0;
+}
+
+volatile std::sig_atomic_t g_stopFlag = 0;
+void onStopSignal(int) { g_stopFlag = 1; }
+
+// Sleep in small slices so SIGINT/SIGTERM stay responsive during backoff.
+[[maybe_unused]] void interruptibleSleep(std::chrono::milliseconds total) {
+    auto deadline = std::chrono::steady_clock::now() + total;
+    while (!g_stopFlag && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
 } // namespace
@@ -57,13 +85,15 @@ ParameterId findVolumeParamId(SynthEngine& engine) {
 int main(int argc, char** argv) {
     std::string engineId = "westcoast";
     std::string presetPath, outPath = "/tmp/zero-os-daemon-smoke.wav";
-    std::string pcmDevice = "default";
+    std::string pcmDevice; // empty = resolve from profile/config/env
     double seconds = 2.0;
     int midiChannel = -1; // -1 = omni
     bool usePanel = false;
     bool offline = false;
     bool requireAlsa = false;
     bool useLink = true;
+    std::string configPath = "/etc/zero-os/zero-os.conf";
+    std::string profileOverride;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -74,13 +104,16 @@ int main(int argc, char** argv) {
         else if (a == "--out" && i + 1 < argc) outPath = next();
         else if (a == "--pcm" && i + 1 < argc) pcmDevice = next();
         else if (a == "--midi-channel" && i + 1 < argc) midiChannel = std::atoi(next().c_str());
+        else if (a == "--config" && i + 1 < argc) configPath = next();
+        else if (a == "--profile" && i + 1 < argc) profileOverride = next();
         else if (a == "--panel") usePanel = true;
         else if (a == "--offline") offline = true;
         else if (a == "--require-alsa") requireAlsa = true;
         else if (a == "--no-link") useLink = false;
         else if (a == "--help") {
             std::printf("zero-os-daemon [--engine id] [--preset file.json] [--seconds N] [--out file.wav] "
-                        "[--pcm alsa-device] [--midi-channel N] [--panel] [--no-link] "
+                        "[--pcm alsa-device] [--midi-channel N] [--config zero-os.conf] "
+                        "[--profile audioface|standalone] [--panel] [--no-link] "
                         "[--offline | --require-alsa]\n");
             return 0;
         } else {
@@ -92,6 +125,27 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--offline and --require-alsa are mutually exclusive\n");
         return 1;
     }
+
+    // Profile: --profile flag > config file > "audioface" default.
+    AppConfig appConfig;
+    if (!appConfig.loadFile(configPath))
+        std::printf("[zero-os] config '%s' not readable, using defaults\n", configPath.c_str());
+    std::string profile = !profileOverride.empty() ? profileOverride : appConfig.profile;
+    if (!AppConfig::isValidProfile(profile)) {
+        std::fprintf(stderr, "[zero-os] invalid profile '%s' (want audioface|standalone)\n",
+                     profile.c_str());
+        return 1;
+    }
+    // Explicit --pcm wins over everything. The ZERO_PCM env var (audioface
+    // service default) applies to the audioface profile only; in standalone
+    // the PCM comes from the config's tracker_pcm (auto-detected by default).
+    if (pcmDevice.empty() && profile == "audioface") {
+        if (const char* env = std::getenv("ZERO_PCM")) pcmDevice = env;
+    }
+    std::printf("[zero-os] profile: %s\n", profile.c_str());
+
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
 
     EngineRegistry::instance().registerBuiltinEngines();
     auto engine = EngineRegistry::instance().create(engineId);
@@ -173,24 +227,35 @@ int main(int argc, char** argv) {
 #ifdef ZERO_HAS_ALSA
     AlsaMidiBackend midi;
     AlsaAudioBackend audio;
-    // Appliance mode: an audio open failure is a recoverable device error
-    // (e.g. gadget not enumerated yet) — retry with backoff before falling
-    // back to the offline smoke render.
-    bool opened = false;
-    for (int attempt = 0; attempt < 30 && !offline; ++attempt) {
-        if (midi.open() && audio.openDevice(engine.get(), pcmDevice, sampleRate, block)) {
-            opened = true;
-            break;
+
+    // One full audio+MIDI session on an already-resolved PCM. Runs the audio
+    // worker and the control poll loop until the device fails or a stop is
+    // requested. Returns true if the exit was caused by a DEVICE error
+    // (standalone: recoverable, retry with backoff).
+    auto runSession = [&](const std::string& pcmName,
+                          const std::optional<usb::TrackerMidiInfo>& trackerMidi) -> bool {
+        if (!midi.open()) return true;
+        // Standalone: wire the Tracker's sequencer ports to ours.
+        if (trackerMidi && trackerMidi->found) {
+            if (!midi.connectFrom(trackerMidi->out.client, trackerMidi->out.port))
+                std::fprintf(stderr, "[zero-os] warn: could not connect Tracker %s -> ZERO-OS\n",
+                             trackerMidi->out.address().c_str());
+            else
+                std::printf("[zero-os] MIDI: Tracker %s -> ZERO-OS\n",
+                            trackerMidi->out.address().c_str());
+            if (trackerMidi->in.port >= 0) {
+                if (midi.connectTo(trackerMidi->in.client, trackerMidi->in.port))
+                    std::printf("[zero-os] MIDI: ZERO-OS -> Tracker %s (feedback/LINK SysEx)\n",
+                                trackerMidi->in.address().c_str());
+            }
         }
-        audio.close();
-        midi.close();
-        std::fprintf(stderr, "[zero-os] audio/MIDI open failed (pcm '%s'), retrying (%d/30)...\n",
-                     pcmDevice.c_str(), attempt + 1);
-        std::this_thread::sleep_for(std::chrono::seconds(2));
-    }
-    if (opened) {
+        if (!audio.openDevice(engine.get(), pcmName, sampleRate, block)) {
+            audio.close();
+            midi.close();
+            return true;
+        }
         std::printf("[zero-os] ALSA MIDI + audio running on '%s' (44.1 kHz, %u frames)\n",
-                    pcmDevice.c_str(), block);
+                    pcmName.c_str(), block);
         // Bounded queue between the MIDI polling thread and the audio worker.
         // The audio thread owns the live engine and applies events at block
         // boundaries via the backend's block hook. The drain buffer is
@@ -245,7 +310,7 @@ int main(int argc, char** argv) {
             running = false;
         });
         std::vector<MidiEvent> events;
-        while (running) {
+        while (running && !g_stopFlag) {
             midi.poll(events);
             for (auto& ev : events) {
                 if (ev.type == MidiEventType::SysEx && !ev.sysex.empty()) {
@@ -274,6 +339,9 @@ int main(int argc, char** argv) {
         }
         audio.stop();
         if (audioThread.joinable()) audioThread.join();
+        // Device error or stop: release every voice so no note can sustain
+        // into a disconnected Tracker. Safe here — the audio thread is joined.
+        engine->reset();
         const AudioBackendStats& st = audio.stats();
         std::printf("[zero-os] audio stopped: frames=%lu xruns=%lu clips=%u peak=%.3f\n",
                     st.framesRendered, st.xruns, st.clipCount, st.peakLevel);
@@ -282,6 +350,120 @@ int main(int argc, char** argv) {
                          presetErrors.load());
         audio.close();
         midi.close();
+        return !g_stopFlag; // true = device error (recoverable), false = clean stop
+    };
+
+    if (profile == "standalone") {
+        // USB host profile: discover the Tracker by stable identity on this
+        // control thread (never in the audio thread), then run sessions with
+        // backoff. "No Tracker" (boot before it powers up, or live unplug) is
+        // a recoverable device error: counted, reported, retried — never a
+        // crash, never a spin.
+        usb::TrackerIdentity identity;
+        identity.vendorId = appConfig.trackerVid;
+        identity.productId = appConfig.trackerPid;
+        usb::ReconnectController reconn;
+        bool pcmFixed = !pcmDevice.empty(); // --pcm / ZERO_PCM override: no discovery
+        while (!g_stopFlag) {
+            auto now = usb::ReconnectController::Clock::now();
+            if (!reconn.shouldAttempt(now)) {
+                interruptibleSleep(reconn.delayUntilNext(now));
+                continue;
+            }
+            reconn.beginAttempt(now);
+            std::string pcm = pcmDevice;
+            if (!pcmFixed || pcm == "auto") {
+                if (appConfig.trackerPcm != "auto") {
+                    pcm = appConfig.trackerPcm; // explicit PCM from config
+                } else {
+                    auto t = usb::findTrackerPcm("/", identity);
+                    if (!t) {
+                        auto d = reconn.onFailure(now);
+                        std::fprintf(stderr,
+                                     "[zero-os] Tracker not found (attempt %llu, %llu failures); "
+                                     "retry in %lld ms — is the Tracker powered and in AUDIO mode "
+                                     "with USB RETURN enabled?\n",
+                                     (unsigned long long)reconn.attempts(),
+                                     (unsigned long long)reconn.failures(), (long long)d.count());
+                        interruptibleSleep(d);
+                        continue;
+                    }
+                    pcm = t->pcmName;
+                    std::printf("[zero-os] Tracker PCM detected: %s (card %d \"%s\", USB %04x:%04x)\n",
+                                pcm.c_str(), t->cardIndex, t->cardId.c_str(), t->vendorId,
+                                t->productId);
+                }
+            }
+            // MIDI port: auto-detect, or explicit "client:port[,client:port]"
+            // (first = Tracker->ZERO-OS, second = ZERO-OS->Tracker).
+            std::optional<usb::TrackerMidiInfo> trackerMidi;
+            if (appConfig.trackerMidi == "auto") {
+                trackerMidi = usb::findTrackerMidi("/", identity);
+                if (!trackerMidi || !trackerMidi->found)
+                    std::fprintf(stderr, "[zero-os] Tracker MIDI port not found; continuing "
+                                         "audio-only (attempt %llu)\n",
+                                 (unsigned long long)reconn.attempts());
+            } else {
+                usb::TrackerMidiInfo m;
+                std::string spec = appConfig.trackerMidi;
+                auto comma = spec.find(',');
+                std::string inSpec = spec.substr(0, comma);
+                auto c1 = inSpec.find(':');
+                if (c1 != std::string::npos) {
+                    m.out.client = std::atoi(inSpec.c_str());
+                    m.out.port = std::atoi(inSpec.c_str() + c1 + 1);
+                    m.out.clientName = "config";
+                    m.found = true;
+                }
+                if (comma != std::string::npos) {
+                    std::string outSpec = spec.substr(comma + 1);
+                    auto c2 = outSpec.find(':');
+                    if (c2 != std::string::npos) {
+                        m.in.client = std::atoi(outSpec.c_str());
+                        m.in.port = std::atoi(outSpec.c_str() + c2 + 1);
+                        m.in.clientName = "config";
+                    }
+                }
+                if (m.found) trackerMidi = m;
+            }
+            bool deviceError = runSession(pcm, trackerMidi);
+            if (g_stopFlag) break;
+            reconn.takeAllNotesOff(); // latched by onFailure; engine->reset() already ran
+            auto d = reconn.onFailure(usb::ReconnectController::Clock::now());
+            std::fprintf(stderr,
+                         "[zero-os] Tracker session ended (device error, attempt %llu, %llu "
+                         "failures); retry in %lld ms\n",
+                         (unsigned long long)reconn.attempts(),
+                         (unsigned long long)reconn.failures(), (long long)d.count());
+            (void)deviceError;
+            interruptibleSleep(d);
+        }
+        if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }
+        std::printf("[zero-os] standalone profile stopped (attempts=%llu failures=%llu)\n",
+                    (unsigned long long)reconn.attempts(), (unsigned long long)reconn.failures());
+        return 0;
+    }
+
+    // audioface profile (USB gadget towards the rpi-audio Audioface host).
+    // Appliance mode: an audio open failure is a recoverable device error
+    // (e.g. gadget not enumerated yet) — retry with backoff before falling
+    // back to the offline smoke render.
+    if (pcmDevice.empty()) pcmDevice = "default";
+    bool opened = false;
+    for (int attempt = 0; attempt < 30 && !offline && !g_stopFlag; ++attempt) {
+        if (midi.open() && audio.openDevice(engine.get(), pcmDevice, sampleRate, block)) {
+            opened = true;
+            break;
+        }
+        audio.close();
+        midi.close();
+        std::fprintf(stderr, "[zero-os] audio/MIDI open failed (pcm '%s'), retrying (%d/30)...\n",
+                     pcmDevice.c_str(), attempt + 1);
+        interruptibleSleep(std::chrono::seconds(2));
+    }
+    if (opened) {
+        bool deviceError = runSession(pcmDevice, std::nullopt);
+        (void)deviceError;
         if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }
         return 0;
     }
@@ -289,6 +471,8 @@ int main(int argc, char** argv) {
 #else
     if (!offline) std::fprintf(stderr, "[zero-os] built without ALSA\n");
     (void)useLink;
+    (void)profile;
+    (void)midiChannel;
 #endif
     if (requireAlsa) {
         if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }

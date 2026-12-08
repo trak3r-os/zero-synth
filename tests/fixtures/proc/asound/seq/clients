@@ -1,0 +1,15 @@
+Client info
+  cur  clients : 4
+  peak clients : 20
+  max  clients : 192
+
+Client   0 : "System" [Kernel Legacy]
+  Port   0 : "Timer" (Rwe-) [In/Out]
+  Port   1 : "Announce" (R-e-) [In]
+Client  14 : "Midi Through" [Kernel Legacy]
+  Port   0 : "Midi Through Port-0" (RWe-) [In/Out]
+Client  24 : "TRACK3R" [Kernel]
+  Port   0 : "TRACK3R MIDI 1" (R-e-) [In]
+  Port   1 : "TRACK3R MIDI 2" (-We-) [Out]
+Client 128 : "zero-os" [User]
+  Port   0 : "ZERO-OS MIDI" (RWe-) [In/Out]

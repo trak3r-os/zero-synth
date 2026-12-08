@@ -35,7 +35,7 @@ std::string trim(const std::string& s) {
 }
 
 // Extract the first quoted string from a line, e.g. `Client 128 : "caps-probe" [...]`.
-std::string quoted(const std::string& line) {
+std::string extractQuoted(const std::string& line) {
     auto a = line.find('"');
     if (a == std::string::npos) return "";
     auto b = line.find('"', a + 1);
@@ -125,14 +125,14 @@ std::vector<SeqPortInfo> parseSeqClients(const std::string& text) {
             current = SeqPortInfo{};
             std::size_t colon = t.find(':');
             if (colon != std::string::npos) current.client = std::atoi(t.c_str() + 6);
-            current.clientName = quoted(t);
+            current.clientName = extractQuoted(t);
             haveClient = true;
         } else if (t.rfind("Port", 0) == 0 && haveClient) {
             SeqPortInfo p;
             p.client = current.client;
             p.clientName = current.clientName;
             p.port = std::atoi(t.c_str() + 4);
-            p.portName = quoted(t);
+            p.portName = extractQuoted(t);
             std::size_t lp = t.find('(');
             std::size_t rp = t.find(')', lp == std::string::npos ? 0 : lp);
             if (lp != std::string::npos && rp != std::string::npos) {

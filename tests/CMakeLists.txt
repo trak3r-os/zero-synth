@@ -16,12 +16,18 @@ add_executable(zero_tests
   test_drum.cpp
   test_synth_engines.cpp
   test_track3r_link.cpp
+  test_tracker_discovery.cpp
+  test_reconnect.cpp
+  test_app_config.cpp
 )
 target_link_libraries(zero_tests PRIVATE zero_core)
 target_include_directories(zero_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set(ZERO_TEST_PRESETS_DIR "${CMAKE_SOURCE_DIR}/presets" CACHE PATH
     "Factory preset directory on the machine that runs the tests")
 target_compile_definitions(zero_tests PRIVATE ZERO_PRESETS_DIR="${ZERO_TEST_PRESETS_DIR}")
+# Fixture copies of /proc/asound/*, a sysfs-like tree and a boot config for the
+# discovery / profile-script tests.
+target_compile_definitions(zero_tests PRIVATE ZERO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # One ctest entry per suite (filter-based), plus one full run.
 add_test(NAME zero_tests_all COMMAND zero_tests)
@@ -51,3 +57,10 @@ add_test(NAME suite_newengines COMMAND zero_tests --filter Engines)
 add_test(NAME suite_panel COMMAND zero_tests --filter Panel)
 add_test(NAME suite_panel_hw COMMAND zero_tests --filter PanelHw)
 add_test(NAME suite_track3r_link COMMAND zero_tests --filter Track3rLink)
+add_test(NAME suite_tracker_discovery COMMAND zero_tests --filter TrackerDiscovery)
+add_test(NAME suite_reconnect COMMAND zero_tests --filter Reconnect)
+add_test(NAME suite_app_config COMMAND zero_tests --filter AppConfig)
+# Profile script: dry-run diff, apply, idempotency and backups against a temp
+# copy of config.txt (no root needed thanks to ZERO_BOOT_DIR/ZERO_CONF_FILE).
+add_test(NAME suite_set_profile
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_set_profile.sh ${CMAKE_SOURCE_DIR})

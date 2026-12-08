@@ -93,6 +93,8 @@ add_library(zero_core STATIC
   src/core/parameter.cpp
   src/core/engine_registry.cpp
   src/core/voice_manager.cpp
+  src/core/app_config.cpp
+  src/usb/tracker_discovery.cpp
   src/midi/midi_parser.cpp
   src/audio/wav_writer.cpp
   src/audio/offline_backend.cpp

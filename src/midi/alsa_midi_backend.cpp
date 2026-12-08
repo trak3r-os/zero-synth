@@ -40,6 +40,26 @@ bool AlsaMidiBackend::sendSysEx(const std::vector<std::uint8_t>& frame) {
     return snd_seq_event_output_direct(seq_, &ev) >= 0;
 }
 
+bool AlsaMidiBackend::connectFrom(int client, int port) {
+    if (!seq_ || port_ < 0) return false;
+    int err = snd_seq_connect_from(seq_, port_, client, port);
+    return err >= 0 || err == -EBUSY;
+}
+
+bool AlsaMidiBackend::connectTo(int client, int port) {
+    if (!seq_ || port_ < 0) return false;
+    int err = snd_seq_connect_to(seq_, port_, client, port);
+    return err >= 0 || err == -EBUSY;
+}
+
+void AlsaMidiBackend::disconnectFrom(int client, int port) {
+    if (seq_ && port_ >= 0) snd_seq_disconnect_from(seq_, port_, client, port);
+}
+
+void AlsaMidiBackend::disconnectTo(int client, int port) {
+    if (seq_ && port_ >= 0) snd_seq_disconnect_to(seq_, port_, client, port);
+}
+
 void AlsaMidiBackend::close() {
     if (seq_) {
         snd_seq_close(seq_);

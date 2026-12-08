@@ -25,7 +25,8 @@ public:
         Waiting,      // device missing/failed, backoff running
     };
 
-    explicit ReconnectController(Config cfg = {}) : cfg_(cfg) {}
+    ReconnectController() : cfg_(Config{}) {}
+    explicit ReconnectController(const Config& cfg) : cfg_(cfg) {}
 
     State state() const { return state_; }
     std::uint64_t attempts() const { return attempts_; }

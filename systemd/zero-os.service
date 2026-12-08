@@ -9,13 +9,20 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-# Appliance mode: the real-time daemon. PCM device is configurable via
-# /etc/zero-os/zero-os.env. The default names the USB audio gadget explicitly.
+# Appliance mode: the real-time daemon. The USB profile comes from
+# /etc/zero-os/zero-os.conf (`profile=audioface|standalone`, switch with
+# scripts/set-profile.sh + reboot):
+#   audioface  - Pi Zero as USB gadget towards the Audioface; PCM from
+#                --pcm / ZERO_PCM (default names the UAC2 gadget explicitly).
+#   standalone - Pi Zero as USB host; the Tracker's PCM/MIDI are auto-detected
+#                (ZERO_PCM does not apply in this profile).
+# The unit deliberately has no network, Audioface or gadget dependencies: it
+# must start in both profiles with no external USB host present.
 EnvironmentFile=-/etc/zero-os/zero-os.env
 Environment=ZERO_PCM=hw:CARD=UAC2Gadget,DEV=0
 Environment=ZERO_ENGINE=westcoast
 WorkingDirectory=/opt/zero-os/share/zero-os
-ExecStart=/opt/zero-os/bin/zero-os-daemon --engine ${ZERO_ENGINE} --pcm ${ZERO_PCM} --require-alsa --no-link
+ExecStart=/opt/zero-os/bin/zero-os-daemon --engine ${ZERO_ENGINE} --config /etc/zero-os/zero-os.conf --require-alsa --no-link
 Restart=always
 RestartSec=2
 # Minimal privileges: dedicated user, no root needed for ALSA/seq access

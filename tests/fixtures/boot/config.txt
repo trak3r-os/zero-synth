@@ -1,0 +1,4 @@
+# Pi Zero boot config fixture
+# managed by zero-os set-profile.sh between the marked lines
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
