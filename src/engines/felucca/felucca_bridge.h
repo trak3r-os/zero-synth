@@ -1,0 +1,86 @@
+/* ZERO-OS — narrow C API over the vendored Felucca-Engines (MIT) cores:
+ * ANALOG, PHASE, LOFI, TRIO, NOISE and WHEEL. One opaque instance holds all
+ * voice and patch state, so a control worker can prepare a second instance
+ * while another plays.
+ * The DSP is fixed-point C99 at FS = 44100 Hz with a 32-sample render
+ * quantum (CTL); fe_render() accepts arbitrary caller block sizes and
+ * preserves the upstream control timing by buffering to the 32-frame
+ * quantum. No allocation, no library calls in the render path.
+ */
+#ifndef ZERO_FELUCCA_BRIDGE_H
+#define ZERO_FELUCCA_BRIDGE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct fe_inst fe_inst_t;
+
+enum {
+    FE_ENGINE_ANALOG = 0, FE_ENGINE_PHASE = 1, FE_ENGINE_LOFI = 2,
+    FE_ENGINE_TRIO = 3, FE_ENGINE_NOISE = 4, FE_ENGINE_WHEEL = 5,
+    FE_ENGINE_COUNT
+};
+
+/* Bridge track parameter indices (the engines' own P_* layout). */
+enum {
+    FE_P_ATK = 0, FE_P_DEC, FE_P_SUS, FE_P_REL, FE_P_FTYPE,
+    FE_P_E0, FE_P_E1, FE_P_E2, FE_P_E3, FE_P_E4, FE_P_E5, FE_P_E6, FE_P_E7,
+    FE_P_COUNT
+};
+
+#define FE_NVOICE 8
+
+fe_inst_t* fe_create(void);
+void fe_destroy(fe_inst_t* inst);
+
+/* Select the active engine (per-instance). Resets the eight EDIT params and
+ * FTYPE to the selected engine's own defaults (each ZERO-OS engine id owns a
+ * dedicated instance, so a select happens once, before any user value). */
+void fe_select_engine(fe_inst_t* inst, int engine);
+
+/* Start / release a voice in `slot` (0..FE_NVOICE-1). fine = residual pitch
+ * in 1/4096. Retrigger of a sounding voice keeps phases and the engine's
+ * `keep` slots, per the upstream contract. */
+void fe_note_on(fe_inst_t* inst, int slot, uint8_t note, uint8_t vel, int32_t fine);
+void fe_note_off(fe_inst_t* inst, int slot);
+void fe_panic(fe_inst_t* inst); /* all sound off immediately */
+
+/* Set/get a track parameter (FE_P_*). Values are the engines' own int16
+ * ranges (0..127 for most, enums as indices). */
+void fe_set_param(fe_inst_t* inst, int pidx, int16_t value);
+int16_t fe_get_param(const fe_inst_t* inst, int pidx);
+
+/* Render n samples (any n) of the active engine into out[] (adds, never
+ * overwrites; out must hold n int32). bend16 = pitch bend in 1/16 semitone.
+ * cutoff_mod / shape_mod are the block's modulated filter cutoff and shape
+ * offsets (0..127 << 8 and around 64 << 8). Returns the number of sounding
+ * voices this call. */
+uint32_t fe_render(fe_inst_t* inst, int32_t* out, uint32_t n, int32_t bend16,
+                   int32_t cutoff_mod, int32_t shape_mod);
+
+/* Number of currently sounding voices. */
+uint32_t fe_active_voices(const fe_inst_t* inst);
+
+/* The engines' parameter descriptors for UI/presets (per engine):
+ * label + range of the eight EDIT params. Returns count (8). */
+void fe_edit_desc(int engine, int idx, const char** label, int16_t* min, int16_t* max,
+                  int16_t* def);
+
+/* The EDIT param's format (the upstream F_* enum) and, for F_ENUM, its value
+ * names (NOT 0-terminated: max-min+1 entries), else 0. fe_edit_is_enum: 1 when
+ * the param is F_ENUM. */
+int fe_edit_fmt(int engine, int idx);
+int fe_edit_is_enum(int engine, int idx);
+const char* const* fe_edit_names(int engine, int idx);
+
+/* The engine's display name ("LOFI", "TRIO", ...), 0 for an invalid index. */
+const char* fe_engine_name(int engine);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZERO_FELUCCA_BRIDGE_H */

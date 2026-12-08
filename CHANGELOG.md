@@ -1,0 +1,221 @@
+# Changelog
+
+## Unreleased — Pi service verification, ALSA buffer bounds, OLED glyphs (2026-12-08)
+
+- ALSA backend: request a four-period device buffer and a two-period start
+  threshold instead of the driver's maximum (Loopback: 262144 frames). Not yet
+  verified on the board; see docs/DEVELOPMENT_STATUS.md.
+- OLED font: add `[`, `]`, `^`, `_` (ASCII 32..95); macro bar shortened to fit
+  the 16-column grid. New test `PanelHw.PanelPunctuationHasOwnGlyphs`.
+- New tool `zero-oled-shot` and README screenshots (simulator renders).
+- README rewritten with badges, Tracker integration status and verification
+  table; GitHub Actions CI (Release + ASan/UBSan, ALSA backends on).
+
+## Unreleased — Plaits models + DaisySP drum kit (2026-12-08)
+
+- New engine `plaits` (models STRING / MODAL / PARTICLE) per
+  docs/FM1_ENGINE_EXPANSION_HANDOFF.md §2: vendored the MIT Plaits DSP subset
+  from pichenettes/eurorack @ `f4cfa769` (+ stmlib @ `e3bd7c9`) into
+  `third_party/plaits/`; upstream `voice.cc` not used — our original adapter
+  `src/engines/plaits_engine.{h,cpp}` drives the model engines directly with
+  12-sample block buffering, per-voice arenas, 6 voices, 44.1 kHz, parameter
+  ids base 0x30000, macros 21..24 alias TIMBRE/MORPH/HARMONICS/DECAY.
+  Vendored `dsp.h` switched to 44.1 kHz (attributed); only the two needed LUTs
+  extracted from resources.cc; built with -DTEST (portable stmlib host path).
+  3 presets in `presets/plaits/` (String Pluck, Modal Bell, Particle Cloud).
+- New engine `drum` (DaisySP MIT analog bass/snare/hi-hat) per the same
+  handoff: `third_party/daisysp/` + original `src/engines/drum_engine.{h,cpp}`;
+  note-mapped kit, 6 voices, 8..96 kHz, ids base 0x40000, macros 21..24 alias
+  TUNE/TONE/DECAY/ACCENT, voices reaped below -54 dBFS. 3 presets in
+  `presets/drum/` (Punchy Kit, Deep Kick, Tight Hat).
+- AMB-1 auditioned and documented as not ported (generative API, MPL-2.0);
+  see THIRD_PARTY.md.
+- 14 new tests (suites `Plaits`, `Drum`). 202/202 unit cases, 27/27 ctest
+  (Release and strict ASan/UBSan).
+
+## Unreleased — PHYSICAL engine (modal/membrane/string, MIT DaisySP port) (2026-12-08)
+
+- New engine `physical` per docs/FM1_NEXT_PORTS_HANDOFF.md §3: vendored the
+  MIT `phys_dsp.c` (DaisySP resonator/string fixed-point port) from
+  hugelton/Felucca @ `a099e112` into `third_party/phys-dsp/`; the GPL-3.0-only
+  `eng_phys.c` glue was NOT vendored. The file is self-contained (no external
+  tables needed).
+- Original bridge `src/engines/physical/phys_bridge.c` + engine
+  `src/engines/physical_engine.{h,cpp}`: three models (MODAL bar/tine, MEMB
+  membrane, STRING), 6 voices, 44.1 kHz, 32-sample blocks buffered for
+  arbitrary caller sizes, instance-local per-voice state (preparable
+  off-thread), voices reaped below -84 dBFS. Parameter ids base 0x20000;
+  macros 21..24 alias BRIGHTNESS/DECAY/STRUCTURE/STRIKE. DECAY is inverted
+  against the DSP's Q parameter so DECAY 1 = fast decay.
+- 3 original factory presets in `presets/physical/` (Modal Tine, Kalimba,
+  Bright Mallet).
+- 10 new tests (suite `Physical`): models sound, pitch octave ratio,
+  strike-to-silence + reaping, velocity timbre, decay extremes, retrigger,
+  panic, instance isolation, block-size independence, bounded chord, macro
+  aliases, presets. 187/187 unit cases, 25/25 ctest (Release + ASan/UBSan).
+
+## Unreleased — FM6 engine (six-operator FM, Apache-2.0 core) (2026-12-08)
+
+- New engine `fm6` per docs/FM1_NEXT_PORTS_HANDOFF.md §2: vendored the
+  Apache-2.0 `fm6_core.c` (msfa C port) from hugelton/Felucca @
+  `a099e112` into `third_party/fm6-core/` (GPL-3.0-only glue and generator
+  deliberately NOT vendored). Start-up tables come from our original MIT
+  generator `tools/gen_fm6_tables.py` (msfa formulas at 44.1 kHz, CTL 32);
+  the SINE table is the already-vendored MIT Felucca-Engines one.
+- Original bridge `src/engines/fm6/fm6_bridge.c` (instance-local notes/LFO,
+  32-frame quantum buffering, no allocation in render) and C++17 engine
+  `src/engines/fm6_engine.{h,cpp}`: 6 voices, 44.1 kHz only, 60 descriptors
+  with stable ids at base 0x10000 (> 65535, exercising the 32-bit LINK
+  ParameterId), macros 21..24 aliasing OP1 RATIO/LEVEL, FEEDBACK, LFO DEPTH.
+- 3 original factory presets in `presets/fm6/` (Electric Piano, Inharmonic
+  Bell, Percussive Bass), all carriers algorithm 32.
+- 11 new tests (suite `Fm6`): A440, +2 st bend, release to silence, CC64
+  sustain, panic, two-instance independence, block-size independence,
+  bounded max chord, macro alias sync, preset load+render.
+  172/172 unit cases, 24/24 ctest suites (Release and strict ASan/UBSan).
+
+## Unreleased — TRACK3R LINK wire format v2 (2026-12-08)
+
+- Fixed the LINK framing bug from docs/TRACK3R_LIVE_EDITOR_HANDOFF.md step 1:
+  the v1 last-fragment flag lived in bit 7 of the seq byte, which MIDI SysEx
+  forbids (data bytes are 7-bit), so single-frame messages decoded in
+  `LinkDecoder` directly but were lost through the production `MidiParser`.
+  Wire format is now versioned **v2**: every frame byte is 7-bit; the seq
+  byte carries the last-fragment flag in bit 6 and the fragment index in
+  bits 0–5; bit 7 is reserved and rejected. Transport limits: ≤256 payload
+  bytes/frame, ≤64 frames/transfer, ≤4096 bytes reassembled. `LinkDecoder`
+  now validates every frame byte and fragment order (out-of-order or
+  repeated fragments abort the transfer). Snapshot schema stays v1,
+  independent of the wire version.
+- 4 new `Track3rLink` cases (18 total): MidiParser→LinkDecoder byte path for
+  single-frame and fragmented transfers with interleaved clock bytes,
+  out-of-order fragment drop, fragment-count/reassembly bounds.
+  161/161 unit cases pass (Release and strict ASan/UBSan).
+
+## 0.5.0 — Original synth engines: CHORUS POLY, LADDER MONO, LAYERED PCM, SPECTRAL PAD (2026-12-08)
+
+- Four original engines (no third-party DSP) per
+  docs/SYNTH_AND_INSTRUMENT_ENGINES_HANDOFF.md §1–4, all registered in the
+  EngineRegistry, daemon, renderer and panel:
+  - `chorus_poly` — 6-voice Juno-style poly: band-limited saw + PWM pulse +
+    sub per voice, amp + filter ADSR into a resonant SVF, equal-power pan,
+    stereo chorus (two LFO-modulated delay taps + high-passed wet path,
+    centered dry at CHORUS 0). Macros 21..24 = CUTOFF/PWM/CHORUS/RELEASE.
+  - `ladder_mono` — Moog-style mono: 2 oscs (+ detuned third), sub, glide
+    with continuous phase, last-note priority stack, driven 4-pole ladder
+    low-pass with filter contour and keyboard tracking. CC 1 vibrato.
+    Macros 21..24 = CUTOFF/RESO/DRIVE/GLIDE.
+  - `layered_pcm` — 6 voices x 2 enveloped tones; 8 original additive loop
+    tables generated at initialize (strings, vowels, bell, mallet, synth
+    pulse, air); per-tone pitch/filter/gain/pan plus key and velocity ranges
+    with soft fades. Macros 21..24 = BALANCE/BRIGHT/ATTACK/RELEASE.
+  - `padsynth` — 4-voice spectral pads: two seeded band-limited loop tables
+    per patch (PADsynth-style inverse DFT, splitmix32 seeds), live morph
+    between them, per-channel detuned readers for stereo spread. Tables are
+    rebuilt on seed/rolloff changes (control thread only). Macros 21..24 =
+    MORPH/BRIGHT/SPREAD/RELEASE.
+- 16 original factory patches (4 per engine) in presets/{chorus_poly,
+  ladder_mono,layered_pcm,padsynth}/; scripts/render-synth-demo.sh →
+  samples/synth/ (50 WAVs incl. velocity/macro sweeps and a legato lead,
+  worst peak 0.693, 0 rail samples).
+- 11 new tests (suite_synthengines): registration, render+release, block-size
+  independence, CC 21..24 on all four, chorus correlation/fold-down, glide +
+  last-note priority, ladder worst-case bounds, tone key/velocity ranges,
+  padsynth seeded determinism + morph, A4 pitch, voice cap + panic, bank
+  renders with engine-id validation.
+- 157/157 unit cases, 23/23 ctest suites (Release and strict ASan/UBSan).
+
+## 0.4.1 — FM-1 engine expansion: LOFI + TRIO + NOISE + WHEEL (2026-12-08)
+
+- Vendored the remaining four Felucca-Engines cores @ 9a304aac (MIT);
+  upstream 122/122 golden renders reproduced before vendoring. WHEEL's
+  file-scope drawbar/rotor state moved into each instance's track_t via an
+  attributed adaptation (eng_wheel_state.h), verified bit-identical to the
+  upstream golden wheel renders.
+- Bridge hosts all six engines in one TU and wires the upstream amp hook
+  (LOFI stepped envelope); upstream labels/enum names exposed to panel and
+  presets. Registered as `lofi`, `trio`, `noise`, `wheel` with per-engine
+  CC 21..24 macros.
+- 9 new tests (suite_felucca_six) incl. instance isolation, quantum
+  equivalence, NOISE seeded determinism, WHEEL percussion single-trigger,
+  LOFI stepped-envelope decay, zero-rail chords, 10-patch bank renders.
+- OLED engine/preset list viewport now scrolls (6-row window keeps the
+  cursor visible) with ^/v indicators; panel test added.
+- 10 original presets in presets/{lofi,trio,noise,wheel}/;
+  render-ports-demo.sh now renders all 15 port patches (45 WAVs, worst peak
+  0.887, 0 rails). 146/146 unit cases, 22/22 ctest (Release + ASan/UBSan).
+
+## 0.4.0 — FM-1 engine ports: ANALOG + PHASE (2026-12-08)
+
+- Vendored Felucca-Engines @ 9a304aac (MIT) into `third_party/felucca-engines/`
+  with license + provenance in THIRD_PARTY.md; upstream 122/122 golden renders
+  and ASan/UBSan reproduced before vendoring.
+- New `analog` and `phase` engines: C99 bridge over the vendored cores
+  (instance-local state, 32-frame quantum with arbitrary-block buffering,
+  per-chunk voice-count gain normalization) + C++17 SynthEngine adapter.
+  44.1 kHz only (vendored tables); sample-identical output across block
+  sizes 32..256 incl. non-multiples; zero rail samples at max 8-voice chord.
+- 12 new tests (suite_felucca): instance isolation, block boundaries, A440,
+  bend endpoints, velocity, release, panic, CC 21..24 macros, preset
+  round-trip + engine-id validation, factory bank renders. Bridge passes a
+  strict ASan+UBSan probe.
+- Original presets: presets/analog (Warm Stab, PWM Brass, Sync Bass),
+  presets/phase (Glass Keys, Moving Lead, Metal Stab);
+  scripts/render-ports-demo.sh → samples/ports/ (peaks ≤ 0.65, no clips).
+- 115/115 unit cases, 20/20 ctest suites (Release and ASan builds).
+
+## 0.3.0 — G-funk pass (2026-12-08)
+
+- New `gfunk` engine: monophonic voice with portamento (continuous phase
+  through legato), last-note priority, delayed vibrato, sub-octave, resonant
+  low-pass; macros 21..24 = GLIDE/VIBRATO/BRIGHT/RELEASE; tanh-bounded output.
+- Six G-funk patches in `presets/gfunk/` (Glide Whistle, Cruise Bass, Rubber
+  Bass, Electric Keys, Vowel Hook, Soft Chord Stab); `scripts/render-gfunk-demo.sh`
+  renders the bank and a combined lead+bass groove (`zero-mix-wav`, new).
+- `westcoast` display name is now COMPLEX OSCILLATOR (engine id unchanged).
+- OnePoleSmoother::reset sets value and target (patch loads start settled).
+- FM: per-voice feedback history, per-sample (block-independent) macro
+  smoothing, per-voice gain 0.22, new SUSTAIN parameter (id 16).
+- Digital: declared mono; formants are real SVF band-pass resonators with
+  bounded gain; DECAY applies on next trigger (documented + tested).
+- SINE: per-voice gain 1/8 (max chord below full scale).
+- Rail regression: zero samples at 16-bit rails on max-chord renders, all engines.
+- Daemon: audible offline smoke (events scheduled after engine init), preset
+  engine-id validation before applying numeric ids, `--pcm` option,
+  recoverable ALSA open (retry + backoff), bounded lock-free MIDI queue
+  applied at block boundaries, panic on unrecoverable device error.
+- USB gadget script adds the UAC2 function (f_uac2, stereo 44.1 kHz S16_LE)
+  to the composite gadget; installer ships `zero-os-daemon` + presets;
+  systemd unit runs the daemon with configurable PCM.
+- Tests: 102/102 unit cases, 19/19 ctest suites (Release and ASan builds).
+
+## 0.2.0 — handoff review fixes (2026-12-08)
+
+- SINE: voices accumulate (chord == sum of singles, regression-tested).
+- Sustain pedal: held notes keep sounding until pedal up; pedal-held slots
+  protected from allocation; panic clears pedal.
+- DETUNE descriptor −12..+12 st, default 0 st (A4 = 440 Hz verified).
+- Glide is per-sample and block-size independent (tested at 64/256).
+- Oscillator: saw polyBLEP sign fixed; square BLEP at both edges.
+- ALSA PCM: strict stereo S16_LE negotiation, engine initialized with
+  accepted rate/period, short writes counted as xruns.
+- ALSA MIDI: pitch bend +8192 bias, SysEx framing only when absent,
+  persistent parser across polls.
+- MACRO1 wired to vibrato depth in SINE.
+- 44/44 tests pass; ALSA-enabled build verified against staged sysroot.
+
+## 0.1.0 — Phase 1 Core MVP (2026-12-08)
+
+- Repo skeleton, CMake build, AGENTS.md, MIT license.
+- Parameter system with stable IDs and normalized values.
+- SynthEngine interface + EngineRegistry (static engines).
+- VoiceManager (stealing, sustain, retrigger, all-notes-off).
+- DSP: polyBLEP oscillator, ADSR, state-variable lowpass.
+- SINE engine: 8 voices, velocity, pitch bend, glide, pan, 8 macros.
+- MIDI 1.0 parser (running status, SysEx bounded, real-time, SPP).
+- Offline audio backend + 16/24-bit WAV writer; ALSA backends (compiled
+  when libasound present).
+- Preset format v1 (JSON) + minimal JSON parser.
+- 36 tests in 11 ctest suites, all passing on host.
+- Tools: zero-render-demo, zero-usb-diag. Scripts + systemd unit.
+- Docs incl. verified TRACK3R-OS integration analysis.

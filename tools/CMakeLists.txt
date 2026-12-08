@@ -1,0 +1,19 @@
+add_executable(zero-render-demo render_demo.cpp)
+target_link_libraries(zero-render-demo PRIVATE zero_core)
+
+add_executable(zero-usb-diag usb_diag.cpp)
+target_link_libraries(zero-usb-diag PRIVATE zero_core)
+
+add_executable(zero-os-daemon ${CMAKE_SOURCE_DIR}/src/app/daemon_main.cpp)
+target_link_libraries(zero-os-daemon PRIVATE zero_core)
+
+add_executable(zero-render-preset render_preset.cpp)
+target_link_libraries(zero-render-preset PRIVATE zero_core)
+
+add_executable(zero-panel-sim panel_sim.cpp)
+target_link_libraries(zero-panel-sim PRIVATE zero_core)
+
+add_executable(zero-oled-shot oled_shot.cpp)
+target_link_libraries(zero-oled-shot PRIVATE zero_core)
+
+add_executable(zero-mix-wav mix_wavs.cpp)

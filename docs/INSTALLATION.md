@@ -1,0 +1,62 @@
+# Installation
+
+Two contexts: **development host** (Linux x86_64 / macOS) and **device**
+(Raspberry Pi Zero, Raspberry Pi OS Lite 32-bit).
+
+## Development host
+
+Requirements: CMake ≥ 3.16, a C++17 compiler, git. Optional: `libasound2-dev`
+(enables the real-time ALSA backends; without it the build uses the offline
+backend only — this is by design and all tests still run).
+
+```bash
+git clone <this repo> zero-synth && cd zero-synth
+scripts/build.sh
+scripts/test.sh
+scripts/render-demo.sh demo.wav 4 sine
+```
+
+## Raspberry Pi Zero (device)
+
+1. Flash **Raspberry Pi OS Lite (32-bit)** to the microSD.
+2. Boot once with UART console or SSH over USB (no Wi-Fi on Pi Zero) to
+   enable SSH if desired: `sudo raspi-config` → Interface Options → SSH.
+3. Copy this repository to the device (USB stick or `scp`).
+4. Install dependencies: `sudo scripts/install-dependencies.sh`
+   (installs build-essential, cmake, libasound2-dev, libgpiod-dev, i2c-tools).
+5. Build: `scripts/build.sh`
+6. Test: `scripts/test.sh`
+7. Install the service, tools and factory presets with
+   `sudo scripts/install.sh`. The service runs as `zero-os` and uses
+   `/etc/zero-os/zero-os.env` for `ZERO_PCM` and `ZERO_ENGINE`.
+8. For TRACK3R-OS, connect the Pi Zero and Tracker as USB peripherals to
+   the Pi 5 Audioface. The ZERO-OS MIDI and UAC2 profile needs a free
+   peripheral-mode USB controller. Set up that profile from a separate
+   management connection before starting the service with its default
+   UAC2 PCM. [USB gadget setup](USB_GADGET.md).
+9. For a bench test over the Pi Zero's USB Ethernet management link,
+   load `snd-aloop` and set `ZERO_PCM=hw:CARD=Loopback,DEV=0` in the
+   environment file. Capture from `hw:CARD=Loopback,DEV=1`. Switch the PCM
+   back to the UAC2 device when testing audio return through Audioface.
+10. For a connected OLED and encoder, run `sudo scripts/setup-hardware.sh`
+    and follow the panel wiring instructions for the chosen revision.
+
+Use `zero-os-daemon --offline` for a WAV smoke test. The installed service
+requires ALSA and reports a startup error if its PCM cannot open. It starts
+headless with live snapshot handling disabled pending the thread ownership
+fixes recorded in [Development Status](DEVELOPMENT_STATUS.md).
+
+## Cross-compiling for ARMv6
+
+Use a real `arm-linux-gnueabihf` toolchain with ARMv6 baseline:
+
+```bash
+cmake -S . -B build-arm \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/armv6-rpi.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+```
+
+Verify the result is ARMv6 (not ARMv7+): `readelf -A build-arm/... | grep Tag_CPU_arch`
+must show `v6` (or v6KZ), and `Tag_CPU_name` "ARM1176JZF-S"-compatible.
+Any `arm-linux-gnueabihf` GCC defaults to ARMv6ZK hard-float on Raspbian —
+confirm with `readelf`, do not assume.

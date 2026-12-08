@@ -1,0 +1,90 @@
+#include "core/parameter.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace zero {
+
+namespace {
+float enumeratedSteps(const ParameterDescriptor& d) {
+    if (d.type == ParameterType::Toggle) return 1.0f;
+    return static_cast<float>(d.options.empty() ? 1 : d.options.size() - 1);
+}
+} // namespace
+
+float mapNormalizedToReal(const ParameterDescriptor& d, float normalized) {
+    float n = std::clamp(normalized, 0.0f, 1.0f);
+    if (d.type == ParameterType::Enumerated || d.type == ParameterType::Toggle) {
+        // Real value is the selected index (min + index).
+        return d.min + std::round(n * enumeratedSteps(d));
+    }
+    return d.min + n * (d.max - d.min);
+}
+
+float mapRealToNormalized(const ParameterDescriptor& d, float real) {
+    if (d.type == ParameterType::Enumerated || d.type == ParameterType::Toggle) {
+        float steps = enumeratedSteps(d);
+        if (steps <= 0.0f) return 0.0f;
+        return std::clamp((real - d.min) / steps, 0.0f, 1.0f);
+    }
+    if (d.max <= d.min) return 0.0f;
+    return std::clamp((real - d.min) / (d.max - d.min), 0.0f, 1.0f);
+}
+
+void ParameterSet::define(const ParameterDescriptor& desc) {
+    if (has(desc.id)) return;
+    descriptors_.push_back(desc);
+    values_.push_back(mapRealToNormalized(desc, desc.defaultValue));
+}
+
+bool ParameterSet::has(ParameterId id) const {
+    for (const auto& d : descriptors_)
+        if (d.id == id) return true;
+    return false;
+}
+
+const ParameterDescriptor* ParameterSet::descriptor(ParameterId id) const {
+    for (const auto& d : descriptors_)
+        if (d.id == id) return &d;
+    return nullptr;
+}
+
+void ParameterSet::setNormalized(ParameterId id, float value) {
+    for (std::size_t i = 0; i < descriptors_.size(); ++i) {
+        if (descriptors_[i].id == id) {
+            values_[i] = std::clamp(value, 0.0f, 1.0f);
+            return;
+        }
+    }
+}
+
+float ParameterSet::getNormalized(ParameterId id) const {
+    for (std::size_t i = 0; i < descriptors_.size(); ++i)
+        if (descriptors_[i].id == id) return values_[i];
+    return 0.0f;
+}
+
+void ParameterSet::setReal(ParameterId id, float value) {
+    const ParameterDescriptor* d = descriptor(id);
+    if (!d) return;
+    setNormalized(id, mapRealToNormalized(*d, value));
+}
+
+float ParameterSet::getReal(ParameterId id) const {
+    const ParameterDescriptor* d = descriptor(id);
+    if (!d) return 0.0f;
+    return mapNormalizedToReal(*d, getNormalized(id));
+}
+
+void ParameterSet::setToDefault(ParameterId id) {
+    const ParameterDescriptor* d = descriptor(id);
+    if (!d) return;
+    setNormalized(id, mapRealToNormalized(*d, d->defaultValue));
+}
+
+void ParameterSet::resetAll() {
+    for (std::size_t i = 0; i < descriptors_.size(); ++i)
+        values_[i] = mapRealToNormalized(descriptors_[i], descriptors_[i].defaultValue);
+}
+
+} // namespace zero

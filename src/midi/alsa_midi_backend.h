@@ -1,0 +1,29 @@
+// ZERO-OS — ALSA sequencer MIDI backend. Compiled only with ZERO_HAS_ALSA.
+#pragma once
+
+#include "midi/midi_backend.h"
+#include "midi/midi_parser.h"
+
+struct _snd_seq;
+
+namespace zero {
+
+class AlsaMidiBackend final : public MidiBackend {
+public:
+    ~AlsaMidiBackend() override;
+    bool open() override; // opens "default" ALSA sequencer input port
+    bool openClient(const std::string& portName);
+    void close() override;
+    bool isOpen() const override { return seq_ != nullptr; }
+    void poll(std::vector<MidiEvent>& out) override;
+    // Broadcast a raw SysEx frame to subscribers of the output port.
+    bool sendSysEx(const std::vector<std::uint8_t>& frame) override;
+    std::string name() const override { return "alsa-midi"; }
+
+private:
+    _snd_seq* seq_ = nullptr;
+    int port_ = -1;
+    MidiParser parser_; // persists across poll() calls for fragmented SysEx
+};
+
+} // namespace zero

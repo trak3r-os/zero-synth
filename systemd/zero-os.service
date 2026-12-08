@@ -1,0 +1,33 @@
+[Unit]
+Description=ZERO-OS embedded multi-engine synthesizer
+Documentation=https://github.com/trak3r-os/zero-synth
+After=sound.target
+# Restart on failure, but not in a tight loop (avoids restart storms on
+# repeated audio-disconnect errors).
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Appliance mode: the real-time daemon. PCM device is configurable via
+# /etc/zero-os/zero-os.env. The default names the USB audio gadget explicitly.
+EnvironmentFile=-/etc/zero-os/zero-os.env
+Environment=ZERO_PCM=hw:CARD=UAC2Gadget,DEV=0
+Environment=ZERO_ENGINE=westcoast
+WorkingDirectory=/opt/zero-os/share/zero-os
+ExecStart=/opt/zero-os/bin/zero-os-daemon --engine ${ZERO_ENGINE} --pcm ${ZERO_PCM} --require-alsa --no-link
+Restart=always
+RestartSec=2
+# Minimal privileges: dedicated user, no root needed for ALSA/seq access
+# when the user is in the 'audio' group.
+User=zero-os
+Group=audio
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+StateDirectory=zero-os
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

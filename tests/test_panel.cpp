@@ -1,0 +1,322 @@
+// ZERO-OS — tests for the hardware-independent local panel model.
+#include "core/engine_registry.h"
+#include "core/midi_event_queue.h"
+#include "engines/westcoast_engine.h"
+#include "presets/preset.h"
+#include "ui/panel_model.h"
+#include "test_framework.h"
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace zero;
+using namespace zero::ui;
+
+#ifndef ZERO_PRESETS_DIR
+#define ZERO_PRESETS_DIR "presets"
+#endif
+
+ZERO_TEST(Panel, StartsOnHomeWithFirstEngine) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.currentEngineId() == "sine");
+    ZERO_CHECK(p.engine() != nullptr);
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines.size() == 8);
+    ZERO_CHECK(lines[0].find("ZERO-OS") == 0);
+}
+
+ZERO_TEST(Panel, EngineSwitchPublishesDescriptorsAndMacros) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(p.selectEngine("westcoast"));
+    ZERO_CHECK(p.currentEngineId() == "westcoast");
+    ZERO_CHECK(p.macroCount() == 4); // FOLD/RATIO/STRIKE/DECAY
+    ZERO_CHECK(p.macroName(0) == "FOLD");
+    ZERO_CHECK(p.macroName(1) == "RATIO");
+    ZERO_CHECK(p.macroName(2) == "STRIKE");
+    ZERO_CHECK(p.macroName(3) == "DECAY");
+    // Engine switch must reset to factory values, not leak the old engine's edits.
+    p.selectEngine("fm");
+    ZERO_CHECK(p.macroName(0) == "RATIO");
+    ZERO_CHECK(p.macroName(1) == "INDEX");
+}
+
+ZERO_TEST(Panel, PresetListAndLoadAppliesValues) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.selectEngine("westcoast");
+    ZERO_CHECK(p.presetNames().size() == 4); // bongo, pluck, bajo, drone
+    float before = p.engine()->getParameter(wc_param::kMacroDecay);
+    bool found = false;
+    for (unsigned int i = 0; i < p.presetNames().size(); ++i) {
+        if (p.presetNames()[i] == "bongo") {
+            ZERO_CHECK(p.loadPreset(i));
+            found = true;
+        }
+    }
+    ZERO_CHECK(found);
+    ZERO_CHECK(p.currentPresetName() == "Bongo Sync");
+    float after = p.engine()->getParameter(wc_param::kMacroDecay);
+    ZERO_CHECK(std::fabs(after - before) > 1e-3); // preset really changed the param
+}
+
+ZERO_TEST(Panel, MacroEditSelectAndBackRestores) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.selectEngine("westcoast");
+    // Home -> Up -> Macros screen.
+    p.handleAction(PanelAction::Up);
+    ZERO_CHECK(p.screen() == PanelScreen::Macros);
+    float entry = p.macroValue(0);
+    p.handleAction(PanelAction::Select); // enter edit
+    ZERO_CHECK(p.editing());
+    p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Back); // cancel: restore entry value
+    ZERO_CHECK(!p.editing());
+    ZERO_CHECK_NEAR(p.macroValue(0), entry, 1e-6f);
+    // Now edit and confirm with Select.
+    p.handleAction(PanelAction::Select);
+    for (int i = 0; i < 10; ++i) p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(!p.editing());
+    ZERO_CHECK(p.macroValue(0) > entry);
+    // The edit must be visible on the engine (same value the Tracker CC would set).
+    ZERO_CHECK_NEAR(p.engine()->getParameter(wc_param::kMacroFold), p.macroValue(0), 1e-6f);
+}
+
+ZERO_TEST(Panel, NavigationRoundTrip) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.handleAction(PanelAction::Select); // Home -> Engine
+    ZERO_CHECK(p.screen() == PanelScreen::Engine);
+    p.handleAction(PanelAction::Down);
+    p.handleAction(PanelAction::Down);
+    p.handleAction(PanelAction::Select); // pick 3rd engine
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.currentEngineId() == "fm");
+    p.handleAction(PanelAction::Down); // Home -> Preset
+    ZERO_CHECK(p.screen() == PanelScreen::Preset);
+    p.handleAction(PanelAction::Back);
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+}
+
+ZERO_TEST(Panel, EngineListViewportFollowsCursor) {
+    // 11 engines registered: the 6-row viewport must scroll so the selected
+    // row stays visible (the cursor moves through the whole catalog).
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    const auto ids = EngineRegistry::instance().engineIds();
+    ZERO_CHECK(ids.size() > 6);
+    p.handleAction(PanelAction::Select); // Home -> Engine
+    for (int i = 0; i < 8; ++i) p.handleAction(PanelAction::Down); // cursor = 8
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines[0].find("ENGINE^") != std::string::npos); // scrolled down
+    bool cursorVisible = false;
+    for (int r = 1; r <= 6; ++r)
+        if (lines[r].size() > 1 && lines[r][0] == '>' && lines[r].substr(1, ids[8].size()) == ids[8])
+            cursorVisible = true;
+    ZERO_CHECK(cursorVisible);
+    // Jump to the last row: the window shows the tail of the catalog.
+    for (int i = 8; i < static_cast<int>(ids.size()) - 1; ++i) p.handleAction(PanelAction::Down);
+    ZERO_CHECK(p.cursor() == static_cast<int>(ids.size()) - 1);
+    lines = p.renderLines();
+    ZERO_CHECK(lines[0].find('^') != std::string::npos);
+    ZERO_CHECK(lines[6].substr(1, ids.back().size()) == ids.back());
+    // First page again: no scroll indicator, first row visible.
+    PanelModel p2(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p2.handleAction(PanelAction::Select);
+    auto l2 = p2.renderLines();
+    ZERO_CHECK(l2[0].find("ENGINE") == 0 && l2[0].find('^') == std::string::npos);
+    ZERO_CHECK(l2[1].substr(1, ids[0].size()) == ids[0]);
+}
+
+ZERO_TEST(Panel, MacroScreenRenderShowsNamesAndBars) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.selectEngine("digital");
+    p.handleAction(PanelAction::Up);
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines[1].find("VOWEL") != std::string::npos);
+    ZERO_CHECK(lines[1].find('[') != std::string::npos);
+}
+
+ZERO_TEST(Panel, CommandSinkRoutesWritesThroughHostPath) {
+    // Host integration test for the daemon's command path: with a sink
+    // installed, panel edits must NOT touch the engine directly — they are
+    // delivered as commands (CC events / preset text) that the engine-owning
+    // thread applies, exactly like the daemon's block hook.
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto engine = EngineRegistry::instance().create("analog");
+    ZERO_CHECK(engine != nullptr);
+    engine->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.adoptExternalEngine(engine.get());
+
+    MidiEventQueue queue(64);
+    std::string pendingPreset;
+    p.setCommandSink([&](const PanelCommand& cmd) {
+        if (cmd.type == PanelCommand::Type::SetParam)
+            queue.push(MidiEvent{MidiEventType::ControlChange, 0,
+                                 static_cast<std::uint8_t>(cmd.param),
+                                 static_cast<std::uint8_t>(cmd.value * 127.0f), 0, 0, {}});
+        else
+            pendingPreset = cmd.presetText;
+    });
+
+    // Macro edit: Home -> Up (Macros) -> Select (edit) -> 10x Up -> Select.
+    float entry = p.macroValue(0);
+    p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Select);
+    for (int i = 0; i < 10; ++i) p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Select);
+    // Nothing applied yet: the sink must not have called the engine directly.
+    ZERO_CHECK_NEAR(engine->getParameter(21), entry, 1e-6f);
+    // Drain and apply like the daemon block hook does on the audio thread.
+    std::vector<MidiEvent> events;
+    queue.drain(events, 64);
+    ZERO_CHECK(events.size() == 1);
+    for (auto& ev : events) engine->handleEvent(ev);
+    float applied = engine->getParameter(21);
+    ZERO_CHECK(applied > entry);
+    ZERO_CHECK_NEAR(applied, std::min(1.0f, entry + 0.2f), 0.02f); // 10 * 0.02, CC-quantized
+    ZERO_CHECK_NEAR(engine->getParameter(5), applied, 1e-6f); // ANALOG macro 21 aliases E4 (id 5)
+
+    // Preset load through the sink: applied via the validated loader only.
+    unsigned int idx = p.presetNames().size();
+    for (unsigned int i = 0; i < p.presetNames().size(); ++i)
+        if (p.presetNames()[i] == "warm_stab") idx = i;
+    ZERO_CHECK(idx < p.presetNames().size());
+    float cutBefore = engine->getParameter(5);
+    ZERO_CHECK(p.loadPreset(idx));
+    ZERO_CHECK(!pendingPreset.empty());
+    ZERO_CHECK_NEAR(engine->getParameter(5), cutBefore, 1e-6f); // not applied yet
+    std::string err;
+    ZERO_CHECK(loadPresetIntoEngine(pendingPreset, *engine, err));
+    ZERO_CHECK_NEAR(engine->getParameter(14), 0.85f, 1e-6f); // Warm Stab volume
+    ZERO_CHECK_NEAR(engine->getParameter(21), engine->getParameter(5), 1e-6f);
+    ZERO_CHECK(p.currentPresetName() == "Warm Stab");
+}
+
+ZERO_TEST(Panel, PerformanceScreenMatchesHandoffFrame) {
+    // The sustained-chord scripted scenario is the handoff's reference frame.
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.setTelemetry(scriptedTelemetry(2));
+    p.handleAction(PanelAction::Left); // Home -> Performance (one selection away)
+    ZERO_CHECK(p.screen() == PanelScreen::Performance);
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines.size() == 8);
+    for (const auto& l : lines) ZERO_CHECK(l.size() <= 16); // fits 16x8
+    ZERO_CHECK(lines[0].find("PERFORMANCE") == 0);
+    ZERO_CHECK(lines[1].substr(0, 15) == "VOICES      4/6");
+    ZERO_CHECK(lines[2].substr(0, 15) == "RENDER     28 %");
+    ZERO_CHECK(lines[3].substr(0, 15) == "WORST     1.8ms");
+    ZERO_CHECK(lines[4].substr(0, 15) == "PEAK     -9dBFS");
+    ZERO_CHECK(lines[5].substr(0, 15) == "XRUNS         0");
+    ZERO_CHECK(lines[6].substr(0, 15) == "LATE          0");
+    ZERO_CHECK(lines[7].find("SELECT DETAILS") == 0);
+}
+
+ZERO_TEST(Panel, ScriptedTelemetryScenariosFitGridAndShowCues) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    for (unsigned int step = 0; step < kScriptedTelemetryCount; ++step) {
+        p.setTelemetry(scriptedTelemetry(step));
+        // Home frame fits 16x8 and carries the audio status cue.
+        auto home = p.renderLines();
+        ZERO_CHECK(home.size() == 8);
+        for (const auto& l : home) ZERO_CHECK(l.size() <= 16);
+        // Performance overview and details pages both fit 16x8.
+        p.handleAction(PanelAction::Left);
+        ZERO_CHECK(p.screen() == PanelScreen::Performance);
+        auto overview = p.renderLines();
+        ZERO_CHECK(overview.size() == 8);
+        for (const auto& l : overview) ZERO_CHECK(l.size() <= 16);
+        p.handleAction(PanelAction::Down); // turn to the details page
+        ZERO_CHECK(p.performancePage() == 1);
+        auto details = p.renderLines();
+        ZERO_CHECK(details.size() == 8);
+        for (const auto& l : details) ZERO_CHECK(l.size() <= 16);
+        p.handleAction(PanelAction::Down); // back to overview
+        overview = p.renderLines();
+        ZERO_CHECK(p.performancePage() == 0);
+        switch (step) {
+        case 0: // offline
+            ZERO_CHECK(home[5].find("OFFLINE") == 0);
+            ZERO_CHECK(overview[1].find("WAIT HOST") == 0);
+            break;
+        case 1: // idle: silent marker on the peak row
+            ZERO_CHECK(overview[4].find("--") != std::string::npos);
+            break;
+        case 3: // voice cap
+            ZERO_CHECK(overview[1].substr(0, 15) == "VOICES      6/6");
+            break;
+        case 4: // clip: peak at 0 dBFS, clip counter on the details page
+            ZERO_CHECK(overview[4].find("0dBFS") != std::string::npos);
+            ZERO_CHECK(details[3].find("128") != std::string::npos);
+            break;
+        case 5: // xrun: monochrome cue in the header, counters on their rows
+            ZERO_CHECK(overview[0].find('!') != std::string::npos);
+            ZERO_CHECK(overview[5].find('3') != std::string::npos);
+            ZERO_CHECK(overview[6].find('5') != std::string::npos);
+            ZERO_CHECK(home[5].find("XRUN") == 0);
+            break;
+        case 6: // stale snapshot keeps a stale indication
+            ZERO_CHECK(overview[0].find('*') != std::string::npos);
+            ZERO_CHECK(details[0].find('*') != std::string::npos);
+            break;
+        case 7: // reset: counters back to zero
+            ZERO_CHECK(overview[5].find("0") != std::string::npos);
+            ZERO_CHECK(details[3].find("0") != std::string::npos);
+            break;
+        default:
+            break;
+        }
+        p.handleAction(PanelAction::Back); // Performance -> Home
+        ZERO_CHECK(p.screen() == PanelScreen::Home);
+    }
+}
+
+ZERO_TEST(Panel, HomeShowsAudioStatusAndTelemetryVoices) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(p.renderLines()[5].find("WAIT HOST") == 0); // no measurement yet
+    p.setTelemetry(scriptedTelemetry(0));
+    ZERO_CHECK(p.renderLines()[5].find("OFFLINE") == 0);
+    p.setTelemetry(scriptedTelemetry(2));
+    ZERO_CHECK(p.renderLines()[5].find("AUDIO OK") == 0);
+    ZERO_CHECK(p.renderLines()[3].find("voices 4/6") == 0); // used/available
+    p.setTelemetry(scriptedTelemetry(5));
+    ZERO_CHECK(p.renderLines()[5].find("XRUN") == 0);
+}
+
+ZERO_TEST(Panel, PerformanceResetNeedsConfirmation) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.setTelemetry(scriptedTelemetry(5)); // xrun scenario: counters set
+    p.handleAction(PanelAction::Left);     // Home -> Performance overview
+    p.handleAction(PanelAction::Select);   // SELECT DETAILS -> details page
+    ZERO_CHECK(p.performancePage() == 1);
+    auto details = p.renderLines();
+    ZERO_CHECK(details[7].find("RESET COUNTERS") == 0);
+    p.handleAction(PanelAction::Select);   // arm the confirmation prompt
+    ZERO_CHECK(p.resetConfirming());
+    ZERO_CHECK(!p.consumeResetRequest());
+    ZERO_CHECK(p.renderLines()[7].find("RESET?") == 0);
+    p.handleAction(PanelAction::Back);     // cancel the prompt
+    ZERO_CHECK(!p.resetConfirming());
+    p.handleAction(PanelAction::Select);   // arm again
+    p.handleAction(PanelAction::Select);   // confirm
+    ZERO_CHECK(p.consumeResetRequest());
+    ZERO_CHECK(!p.consumeResetRequest());  // request is consumed once
+    // The audio owner acknowledges by publishing zeroed counters (reset scenario).
+    p.setTelemetry(scriptedTelemetry(7));
+    p.handleAction(PanelAction::Up);       // turn back to the overview
+    auto overview = p.renderLines();
+    ZERO_CHECK(overview[5].find("0") != std::string::npos); // XRUNS 0
+    ZERO_CHECK(overview[6].find("0") != std::string::npos); // LATE 0
+}

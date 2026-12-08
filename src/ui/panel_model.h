@@ -1,0 +1,133 @@
+// ZERO-OS — local panel model (hardware-independent).
+// The same model drives the OLED on the Pi (SSD1306 128x64 via I2C) and the
+// keyboard-driven simulator (tools/panel_sim). Two physical layouts map to
+// the same actions: EC11 encoder + push, or five buttons. See docs/PANEL.md.
+//
+// Screens: Home -> Engine / Preset / Macros. The model owns the live engine
+// instance so an engine or preset switch publishes descriptors and values
+// together (queued edits from the previous engine cannot hit reused IDs).
+#pragma once
+
+#include "core/engine.h"
+#include "core/engine_registry.h"
+#include "ui/panel_telemetry.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace zero::ui {
+
+enum class PanelScreen : std::uint8_t { Home, Engine, Preset, Macros, Performance };
+
+enum class PanelAction : std::uint8_t { Up, Down, Left, Right, Select, Back };
+
+// A panel-originated engine write. Hosts that render audio on a dedicated
+// worker install a command sink so these are applied on the same command
+// path as MIDI (at block boundaries), never by direct engine calls from the
+// UI thread.
+struct PanelCommand {
+    enum class Type : std::uint8_t { SetParam, LoadPreset };
+    Type type = Type::SetParam;
+    ParameterId param = 0;
+    float value = 0.0f;
+    std::string presetText; // LoadPreset: full preset JSON, already validated
+};
+
+class PanelModel {
+public:
+    PanelModel(EngineRegistry& registry, const std::string& presetsRoot,
+               double sampleRate = 44100.0, unsigned int maxBlockSize = 256);
+
+    // Owns the live engine; starts with the first registered engine.
+    bool selectEngine(const std::string& id);
+    // Adopt an engine owned by the host (e.g. the daemon's live engine), so
+    // panel edits apply to the engine that is actually rendering audio.
+    void adoptExternalEngine(SynthEngine* e);
+    // When set, parameter and preset writes are delivered through this sink
+    // instead of calling the engine directly (audio-thread command path).
+    void setCommandSink(std::function<void(const PanelCommand&)> sink) {
+        commandSink_ = std::move(sink);
+    }
+    SynthEngine* engine() { return engine_; }
+    const SynthEngine* engine() const { return engine_; }
+    std::string currentEngineId() const;
+
+    // Preset discovery: <presetsRoot>/<engineId>/*.json
+    void refreshPresetList();
+    const std::vector<std::string>& presetNames() const { return presetNames_; }
+    const std::vector<std::string>& presetPaths() const { return presetPaths_; }
+    bool loadPreset(unsigned int index);
+    const std::string& currentPresetName() const { return presetName_; }
+
+    // Macros: the active engine's descriptors with IDs 21..24.
+    unsigned int macroCount() const { return macroIds_.size(); }
+    ParameterId macroId(unsigned int i) const { return macroIds_[i]; }
+    std::string macroName(unsigned int i) const;
+    float macroValue(unsigned int i) const;      // normalized 0..1
+    std::string macroRealText(unsigned int i) const;
+
+    void handleAction(PanelAction action);
+
+    // MIDI activity indicator for the home screen (set by the host on events).
+    void noteMidiActivity() { midiActivity_ = true; }
+    bool midiActivity() const { return midiActivity_; }
+    void clearMidiActivity() { midiActivity_ = false; }
+
+    // Telemetry snapshot published by the audio owner. The panel reads
+    // performance data only from this copy, never through a live engine
+    // pointer. Returns the generation of the latest accepted snapshot.
+    void setTelemetry(const PanelTelemetry& t) { telemetry_ = t; }
+    const PanelTelemetry& telemetry() const { return telemetry_; }
+    std::uint32_t telemetryGeneration() const { return telemetry_.generation; }
+    // Reset-counters request from the Performance screen; the host forwards
+    // it to the audio owner, which acknowledges by publishing zeroed counters.
+    bool consumeResetRequest() {
+        bool r = resetPending_;
+        resetPending_ = false;
+        return r;
+    }
+    bool resetConfirming() const { return confirmingReset_; }
+    int performancePage() const { return perfPage_; }
+
+    PanelScreen screen() const { return screen_; }
+    int cursor() const { return cursor_; }
+    bool editing() const { return editing_; }
+
+    // Text frame for a 16x8 character grid (128x64 with an 8x8 font).
+    std::vector<std::string> renderLines() const;
+
+private:
+    EngineRegistry& registry_;
+    std::string presetsRoot_;
+    double sampleRate_;
+    unsigned int maxBlockSize_;
+
+    SynthEngine* engine_ = nullptr; // live engine (owned or external)
+    std::unique_ptr<SynthEngine> ownedEngine_;
+    std::vector<std::string> engineIds_;
+    std::vector<std::string> presetNames_, presetPaths_;
+    std::string presetName_ = "(factory)";
+
+    PanelScreen screen_ = PanelScreen::Home;
+    int cursor_ = 0;          // row cursor within the current screen
+    bool editing_ = false;    // editing a macro value
+    float editEntryValue_ = 0.0f; // value at edit entry, restored on Back
+
+    std::vector<ParameterId> macroIds_;
+    float editValue_ = 0.0f;
+    bool midiActivity_ = false;
+    std::function<void(const PanelCommand&)> commandSink_;
+
+    PanelTelemetry telemetry_;   // latest published snapshot (audio-owned data)
+    int perfPage_ = 0;           // Performance: 0 overview, 1 details
+    bool confirmingReset_ = false;
+    bool resetPending_ = false;
+
+    void rebuildMacros();
+    void moveCursor(int delta, int count);
+    void applyEditValue();
+};
+
+} // namespace zero::ui

@@ -1,0 +1,55 @@
+// ZERO-OS — ALSA real-time audio backend. Compiled only when libasound is
+// available (ZERO_HAS_ALSA). Uses the simple `snd_pcm_*` API with mmap-free
+// interleaved writes, 16-bit default, recoverable xruns, no allocations in
+// the audio callback path (buffers preallocated in open()).
+#pragma once
+
+#include "audio/audio_backend.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+struct _snd_pcm;
+
+namespace zero {
+
+class AlsaAudioBackend final : public AudioBackend {
+public:
+    AlsaAudioBackend() = default;
+    ~AlsaAudioBackend() override;
+
+    // device: ALSA PCM name, e.g. "default", "hw:0,0", "plughw:1,0".
+    bool open(SynthEngine* engine, double sampleRate, unsigned int bufferFrames) override;
+    bool openDevice(SynthEngine* engine, const std::string& device, double sampleRate,
+                    unsigned int bufferFrames);
+    void close() override;
+    bool isOpen() const override { return pcm_ != nullptr; }
+
+    void run() override;
+    void stop() override;
+
+    const AudioBackendStats& stats() const override { return stats_; }
+    std::string name() const override { return "alsa"; }
+
+    static std::vector<std::string> enumerateDevices();
+
+    // Called once per block at the top of the audio loop, on the audio
+    // thread, before engine_->process(). The daemon uses it to drain the
+    // bounded MIDI queue and apply events/preset changes at block boundaries.
+    void setBlockHook(std::function<void()> hook) { blockHook_ = std::move(hook); }
+
+private:
+    bool recover(int err);
+    _snd_pcm* pcm_ = nullptr;
+    SynthEngine* engine_ = nullptr;
+    unsigned int bufferFrames_ = 256;
+    double sampleRate_ = 48000.0;
+    std::vector<float> left_, right_;
+    std::vector<short> pcmBuf_;
+    volatile bool running_ = false;
+    AudioBackendStats stats_;
+    std::function<void()> blockHook_;
+};
+
+} // namespace zero
