@@ -2,9 +2,12 @@
 
 ## Unreleased — Pi service verification, ALSA buffer bounds, OLED glyphs (2026-12-08)
 
-- ALSA backend: request a four-period device buffer and a two-period start
-  threshold instead of the driver's maximum (Loopback: 262144 frames). Not yet
-  verified on the board; see docs/DEVELOPMENT_STATUS.md.
+- ALSA backend: bounded four-period buffer (was the driver's maximum, Loopback
+  262144 frames), underruns no longer stop the stream (silence fill, counted),
+  error pause + limit instead of a prepare loop, best-effort SCHED_FIFO
+  (`LimitRTPRIO=20` in zero-os.service). Buffer size verified on the board with
+  a probe; SCHED_FIFO and the hot-thread defect are not; see
+  docs/DEVELOPMENT_STATUS.md.
 - OLED font: add `[`, `]`, `^`, `_` (ASCII 32..95); macro bar shortened to fit
   the 16-column grid. New test `PanelHw.PanelPunctuationHasOwnGlyphs`.
 - New tool `zero-oled-shot` and README screenshots (simulator renders).

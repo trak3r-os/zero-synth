@@ -11,26 +11,35 @@ Ethernet (SSH, no root):
   capture of `hw:Loopback,1,0` gave audible output starting at the instant of
   the note, peak 11450/32767 and 0 full-scale samples. This is the ALSA
   Loopback bench, **not** the UAC2 gadget, Audioface or a Tracker.
-- **Defect found: busy loop after a Loopback capture closes.** After a capture
-  reader on the Loopback closed, the daemon's audio thread sat at ~70-100 %
-  CPU, mostly kernel time. `strace` on a reproduction (own process, second
-  Loopback subdevice) showed `snd_pcm_writei` returning `EPIPE` every few
-  writes followed by `snd_pcm_prepare`, in a loop. A stream on which no reader
-  was ever attached stayed at about 2 % (sine) / 8 % (chorus_poly) CPU.
-- **Defect found: unbounded device buffer.** The backend only requested a period
-  size, so the Loopback granted `buffer_size 262144` frames (about 6 s). A
-  blocking writer can run that far ahead of the sound. The expected effect is
-  MIDI-to-sound latency of that order on a healthy stream; this was read from
-  `hw_params` and **not measured**.
-- **Fix written, not yet verified on the board.** [alsa_backend.cpp](../src/audio/alsa_backend.cpp)
-  now requests a buffer of four periods, starts at two periods and wakes the
-  writer per period. Checked so far: it passes
-  `g++ -fsyntax-only -Wall -Wextra -Wpedantic` against the Pi's ALSA headers
-  (the development host has no libasound-dev). The CI workflow builds it with
-  ALSA on, but had not run when this was written.
-  Pending: native ARMv6 build of the current tree on the board (started, still
-  compiling) and re-running the capture-close test with the new binary.
-  Whether four periods removes the EPIPE loop is **unknown until that test**.
+- **Open defect: the installed daemon's audio thread runs hot.** It sat at
+  ~70-100 % CPU, mostly kernel time, from shortly after boot, and the PCM
+  state showed tiny `hw_ptr`/`appl_ptr` (a stream that keeps restarting). The
+  cause is **not diagnosed**. A `strace` run showed `snd_pcm_writei` returning
+  `EPIPE` followed by `snd_pcm_prepare`, but strace itself slows the writer
+  into real underruns, so that trace is not evidence. Without strace, a probe
+  built from the same backend (sine engine, own Loopback subdevice) stayed at
+  7 % CPU with 0 xruns over 20 s, also after a capture reader opened and
+  closed. The earlier suspicion that closing a Loopback reader triggers the
+  spin was **not reproduced**.
+- **Unbounded device buffer.** The backend only requested a period size, so
+  the Loopback granted `buffer_size 262144` frames (about 6 s, read from
+  `hw_params`). A blocking writer can run that far ahead of the sound; the
+  resulting MIDI-to-sound latency was **not measured**.
+- **Backend change, partly verified.** [alsa_backend.cpp](../src/audio/alsa_backend.cpp)
+  now follows the scheme of the rpi-audio host bridge: a bounded buffer (four
+  periods), `stop_threshold = boundary` so an underrun never stops the stream,
+  silence fill while dry, a counted xrun when the buffer runs dry, a pause plus
+  a 50-error limit instead of an unbounded prepare loop, and a best-effort
+  `SCHED_FIFO` request for the audio thread (`LimitRTPRIO=20` in the unit).
+  Verified on the board with a probe binary (built natively with the Pi's g++,
+  not the full tree): `hw_params` reports `buffer_size 1024`. With the
+  deployed non-real-time daemon hogging the single core, that probe counted
+  about 1.5 dry events per second (29 in 20 s) at 8 % CPU, so a small buffer
+  needs real-time scheduling to be usable. The `SCHED_FIFO` path could **not**
+  be tested: the deployment user has `RLIMIT_RTPRIO` 0 and no root. Whether
+  the change cures the hot-thread defect is **unknown**. The full tree was
+  not built on the board: a native -O3 build was too slow while sharing the
+  core with the hot daemon, and was stopped.
 - **Installed service is the earlier deployment snapshot.** `/opt/zero-os` holds
   Codex's 16-engine / 53-preset build with the pre-fix backend. Replacing it
   needs root (`sudo -n` is refused for the deployment user), so it is staged,

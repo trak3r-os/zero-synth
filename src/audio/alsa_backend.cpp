@@ -11,6 +11,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <pthread.h>
+#include <sched.h>
+#include <thread>
 
 namespace zero {
 
@@ -77,12 +80,20 @@ bool AlsaAudioBackend::openDevice(SynthEngine* engine, const std::string& device
         return false;
     }
     {
-        // Start once two periods are queued; wake the writer per period.
+        // Same scheme as the rpi-audio host bridge: a bounded buffer, a stream
+        // that an underrun never stops (stop_threshold = boundary) and that
+        // plays silence while dry (silence fill), so a late block is a counted
+        // glitch, not an EPIPE storm. Start once two periods are queued.
         snd_pcm_sw_params_t* sw = nullptr;
         snd_pcm_sw_params_alloca(&sw);
+        snd_pcm_uframes_t boundary = 0;
         if (snd_pcm_sw_params_current(pcm_, sw) < 0 ||
+            snd_pcm_sw_params_get_boundary(sw, &boundary) < 0 ||
             snd_pcm_sw_params_set_start_threshold(pcm_, sw, period * 2) < 0 ||
+            snd_pcm_sw_params_set_stop_threshold(pcm_, sw, boundary) < 0 ||
             snd_pcm_sw_params_set_avail_min(pcm_, sw, period) < 0 ||
+            snd_pcm_sw_params_set_silence_threshold(pcm_, sw, 0) < 0 ||
+            snd_pcm_sw_params_set_silence_size(pcm_, sw, boundary) < 0 ||
             snd_pcm_sw_params(pcm_, sw) < 0) {
             snd_pcm_close(pcm_);
             pcm_ = nullptr;
@@ -94,6 +105,8 @@ bool AlsaAudioBackend::openDevice(SynthEngine* engine, const std::string& device
     snd_pcm_uframes_t acceptedPeriod = 0;
     unsigned int acceptedRate = 0;
     unsigned int acceptedChannels = 0;
+    snd_pcm_uframes_t acceptedBuffer = 0;
+    snd_pcm_hw_params_get_buffer_size(hw, &acceptedBuffer);
     snd_pcm_hw_params_get_period_size(hw, &acceptedPeriod, nullptr);
     snd_pcm_hw_params_get_rate(hw, &acceptedRate, nullptr);
     snd_pcm_hw_params_get_channels(hw, &acceptedChannels);
@@ -118,6 +131,8 @@ bool AlsaAudioBackend::openDevice(SynthEngine* engine, const std::string& device
     engine_ = engine;
     sampleRate_ = acceptedRate;
     bufferFrames_ = static_cast<unsigned int>(acceptedPeriod);
+    deviceBuffer_ = static_cast<unsigned long>(acceptedBuffer);
+    consecutiveErrors_ = 0;
     left_.assign(bufferFrames_, 0.0f);
     right_.assign(bufferFrames_, 0.0f);
     pcmBuf_.assign(static_cast<std::size_t>(bufferFrames_) * 2, 0);
@@ -136,15 +151,23 @@ void AlsaAudioBackend::close() {
 }
 
 bool AlsaAudioBackend::recover(int err) {
-    if (err == -EPIPE || err == -ESTRPIPE) {
-        ++stats_.xruns;
-        return snd_pcm_prepare(pcm_) >= 0;
-    }
-    return false;
+    if (err != -EPIPE && err != -ESTRPIPE) return false;
+    ++stats_.xruns;
+    // Persistent failure (no reader, dead clock): give up instead of spinning.
+    if (++consecutiveErrors_ > kMaxConsecutiveErrors) return false;
+    // Brief pause so a failing device cannot turn this into a busy loop.
+    std::this_thread::sleep_for(std::chrono::duration<double>(bufferFrames_ / sampleRate_));
+    return snd_pcm_prepare(pcm_) >= 0;
 }
 
 void AlsaAudioBackend::run() {
     if (!pcm_ || !engine_) return;
+    // Best effort: a small device buffer needs the audio thread to preempt
+    // ordinary work. Needs LimitRTPRIO in the service (see zero-os.service);
+    // without it the thread stays SCHED_OTHER and late blocks are counted.
+    sched_param sp{};
+    sp.sched_priority = 20;
+    realtime_ = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
     running_ = true;
     while (running_) {
         // Block boundary: the audio worker owns the engine here.
@@ -172,6 +195,13 @@ void AlsaAudioBackend::run() {
             pcmBuf_[2 * i + 1] = static_cast<short>(r * 32767.0f);
         }
 
+        // Stream ran completely dry since the last write: the device played
+        // silence (see sw params). Count it; never hidden.
+        if (deviceBuffer_ && snd_pcm_state(pcm_) == SND_PCM_STATE_RUNNING) {
+            snd_pcm_sframes_t avail = snd_pcm_avail(pcm_);
+            if (avail >= 0 && static_cast<unsigned long>(avail) >= deviceBuffer_) ++stats_.xruns;
+        }
+
         // Single write per rendered period. Short writes are counted as
         // xruns (the tail is dropped; the next block is rendered fresh, so
         // retrying stale frames would duplicate audio).
@@ -184,6 +214,7 @@ void AlsaAudioBackend::run() {
                 break;
             }
         } else {
+            consecutiveErrors_ = 0;
             stats_.framesRendered += static_cast<unsigned long>(written);
             if (static_cast<snd_pcm_uframes_t>(written) < bufferFrames_) ++stats_.xruns;
         }

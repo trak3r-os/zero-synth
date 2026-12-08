@@ -29,6 +29,8 @@ public:
     void run() override;
     void stop() override;
 
+    // True when run() obtained SCHED_FIFO for the audio thread.
+    bool realtimeScheduling() const { return realtime_; }
     const AudioBackendStats& stats() const override { return stats_; }
     std::string name() const override { return "alsa"; }
 
@@ -41,6 +43,10 @@ public:
 
 private:
     bool recover(int err);
+    static constexpr unsigned int kMaxConsecutiveErrors = 50;
+    bool realtime_ = false;
+    unsigned long deviceBuffer_ = 0;
+    unsigned int consecutiveErrors_ = 0;
     _snd_pcm* pcm_ = nullptr;
     SynthEngine* engine_ = nullptr;
     unsigned int bufferFrames_ = 256;

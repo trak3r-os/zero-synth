@@ -23,6 +23,9 @@ RestartSec=2
 User=zero-os
 Group=audio
 NoNewPrivileges=true
+# Lets the audio thread request SCHED_FIFO (priority 20); the kernel's RT
+# throttling still reserves CPU for the rest of the system.
+LimitRTPRIO=20
 PrivateTmp=true
 ProtectSystem=strict
 StateDirectory=zero-os
