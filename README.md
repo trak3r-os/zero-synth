@@ -66,7 +66,7 @@ Pick the profile that matches your cabling (`scripts/set-profile.sh`, then reboo
 | Notes, velocity, pitch bend and sustain play the active engine | MIDI parser plus ALSA sequencer input |
 | CC 21–24 sweep the four macros of whichever engine is loaded | The same CC numbers for every engine ([map](docs/MACROS_AND_CONTROLS.md)) |
 | ZERO-OS audio returns into the Tracker mixer | UAC2, 44.1 kHz, S16_LE stereo ([integration notes](docs/TRACK3R_INTEGRATION.md)) |
-| **TRACK3R LINK**: store the sounding engine and patch with a Tracker song, restore it later | SysEx wire format v2 with daemon-side snapshot and restore ([protocol](docs/TRACK3R_LINK_PROTOCOL.md)); the installed service starts with `--no-link` |
+| **TRACK3R LINK**: store the sounding engine and patch with a Tracker song, restore it later | SysEx wire format v2 with daemon-side snapshot and restore ([protocol](docs/TRACK3R_LINK_PROTOCOL.md)); the installed service has LINK on (`--no-link` disables it) |
 
 **The Tracker side of LINK.** TRACK3R-OS loads apps as `.tmod` modules from the SD card, launched from the
 **MODULES** screen. An app that talks to ZERO-OS needs MIDI-out and SysEx-in plus a per-song data blob;

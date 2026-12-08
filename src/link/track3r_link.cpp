@@ -1,5 +1,7 @@
 #include "link/track3r_link.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace zero::link {
@@ -241,10 +243,23 @@ std::vector<std::uint8_t> LinkEndpoint::errorFrame(ErrorCode code, const std::st
     return encodeFrame(MsgType::Error, kLastFragmentFlag, p);
 }
 
+std::uint64_t LinkEndpoint::nowMs() const {
+    if (clock_) return clock_();
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void LinkEndpoint::abortRestore() {
+    restorePending_ = false;
+    lastRestoreApplied_ = false;
+    lastRestoreHash_ = 0;
+}
+
 void LinkEndpoint::markRestoreApplied() {
     if (restorePending_) {
         restorePending_ = false;
         lastRestoreApplied_ = true;
+        lastRestoreAppliedAtMs_ = nowMs();
     }
 }
 
@@ -297,9 +312,12 @@ void LinkEndpoint::handle(const LinkMessage& msg, std::vector<std::vector<std::u
             return;
         }
         std::uint64_t h = hashPayload(msg.payload);
-        if (h == lastRestoreHash_ && (restorePending_ || lastRestoreApplied_)) {
-            // Retry of the same restore (pending or already applied): ACK
-            // immediately, never stage/apply it twice.
+        const bool recentlyApplied =
+            lastRestoreApplied_ && nowMs() - lastRestoreAppliedAtMs_ <= kRetryWindowMs;
+        if (h == lastRestoreHash_ && (restorePending_ || recentlyApplied)) {
+            // Retry of the same restore (pending, or applied moments ago and its
+            // ACK lost): ACK immediately, never stage/apply it twice. Outside
+            // that window the same patch is a new request and is applied again.
             outReplies.push_back(ackFrame(MsgType::StateDump));
             return;
         }
@@ -333,56 +351,128 @@ LinkSession::LinkSession(EngineRegistry& registry, std::string deviceId, double 
                 nullptr,
                 [this](const std::string& id) { return registry_.has(id); },
                 [this](const LinkSnapshot& snap) {
-                    // Control side, off the audio thread: stage the snapshot.
-                    // If it targets a different engine, prepare the replacement
-                    // now (create + initialize + apply); the audio thread only
-                    // swaps pointers at the render boundary. Returning false
-                    // leaves the current patch intact.
-                    staged_ = snap;
-                    stagedEngine_.reset();
+                    // Control side, off the audio thread: prepare and publish.
+                    // If the snapshot targets a different engine, the
+                    // replacement is created, initialized and given its
+                    // parameters here; the audio thread only takes the
+                    // finished object. Returning false leaves the current
+                    // patch intact.
+                    auto st = std::make_unique<Staged>();
+                    st->snapshot = snap;
                     if (snap.engineId != currentEngineId_) {
                         auto e = registry_.create(snap.engineId);
                         if (!e || !e->initialize(sampleRate_, maxBlockSize_)) return false;
                         for (const auto& kv : snap.params) e->setParameter(kv.first, kv.second);
-                        stagedEngine_ = std::move(e);
+                        st->engine = std::move(e);
                     }
-                    hasStaged_ = true;
+                    // The endpoint refuses a second restore while one is
+                    // pending, so the slot is empty here; if it is not, keep
+                    // the older one rather than free it under the audio thread.
+                    Staged* expected = nullptr;
+                    if (!staged_.compare_exchange_strong(expected, st.get(), std::memory_order_release,
+                                                         std::memory_order_relaxed))
+                        return false;
+                    st.release();
                     return true;
-                }) {}
+                }) {
+    slot_.engineId[0] = 0;
+}
 
-void LinkSession::handleSysEx(const std::vector<std::uint8_t>& payload, const SynthEngine* current,
+LinkSession::~LinkSession() {
+    // Both threads are stopped by now (the daemon joins the audio thread first).
+    delete staged_.exchange(nullptr);
+    delete applied_.exchange(nullptr);
+}
+
+void LinkSession::handleSysEx(const std::vector<std::uint8_t>& payload,
                               std::vector<std::vector<std::uint8_t>>& outReplies) {
-    if (current) currentEngineId_ = current->info().id;
     std::vector<LinkMessage> msgs;
     decoder_.feedFrame(payload, msgs);
     for (const auto& m : msgs) {
-        if (m.type == MsgType::StateDump && m.payload.empty() && current) {
-            // bounded snapshot read of the current engine + patch
-            LinkSnapshot snap;
-            snap.version = 1;
-            snap.engineId = current->info().id;
-            snap.patchName = "(live)";
-            for (const auto& d : current->parameterDescriptors())
-                snap.params.emplace_back(d.id, current->getParameter(d.id));
-            auto frames = fragment(MsgType::StateDump, encodeSnapshot(snap));
-            for (auto& f : frames) outReplies.push_back(std::move(f));
+        if (m.type == MsgType::StateDump && m.payload.empty()) {
+            // Bounded snapshot read: ask the audio thread for the live values.
+            // A repeated request while one is outstanding is the same request.
+            if (snapWaitingFor_ == 0) {
+                std::uint32_t id = snapRequested_.load(std::memory_order_relaxed) + 1;
+                if (id == 0) id = 1;
+                snapWaitingFor_ = id;
+                snapRequested_.store(id, std::memory_order_release);
+            }
             continue;
         }
         endpoint_.handle(m, outReplies);
     }
 }
 
-bool LinkSession::applyStaged(SynthEngine& current, std::unique_ptr<SynthEngine>& outNewEngine) {
-    if (!hasStaged_) return false;
-    hasStaged_ = false;
-    if (stagedEngine_) {
-        outNewEngine = std::move(stagedEngine_); // caller swaps + retires old off-thread
-    } else if (staged_.engineId == current.info().id) {
-        for (const auto& kv : staged_.params) current.setParameter(kv.first, kv.second);
-    } else {
-        return false; // mismatched engine and no prepared replacement: leave patch intact
+void LinkSession::serviceSnapshot(const SynthEngine& current) {
+    const std::uint32_t req = snapRequested_.load(std::memory_order_acquire);
+    if (req == snapServed_.load(std::memory_order_relaxed)) return;
+    const std::string& id = current.info().id;
+    std::size_t n = std::min(id.size(), sizeof(slot_.engineId) - 1);
+    for (std::size_t i = 0; i < n; ++i) slot_.engineId[i] = id[i];
+    slot_.engineId[n] = 0;
+    slot_.count = 0;
+    slot_.truncated = false;
+    for (const auto& d : current.parameterDescriptors()) {
+        if (slot_.count >= kSnapshotMaxParams) { slot_.truncated = true; break; }
+        slot_.ids[slot_.count] = d.id;
+        slot_.values[slot_.count] = current.getParameter(d.id);
+        ++slot_.count;
     }
-    staged_ = LinkSnapshot{};
+    snapServed_.store(req, std::memory_order_release);
+}
+
+void LinkSession::pollReplies(std::vector<std::vector<std::uint8_t>>& outReplies) {
+    if (snapWaitingFor_ == 0) return;
+    if (snapServed_.load(std::memory_order_acquire) != snapWaitingFor_) return;
+    snapWaitingFor_ = 0;
+    if (slot_.truncated) {
+        // Never send a partial patch as if it were complete.
+        snapshotsTruncated_.fetch_add(1, std::memory_order_relaxed);
+        outReplies.push_back(LinkEndpoint::errorFrame(ErrorCode::Internal, "too many parameters"));
+        return;
+    }
+    LinkSnapshot snap;
+    snap.version = 1;
+    snap.engineId = slot_.engineId;
+    snap.patchName = "(live)";
+    for (std::uint32_t i = 0; i < slot_.count; ++i) snap.params.emplace_back(slot_.ids[i], slot_.values[i]);
+    for (auto& f : fragment(MsgType::StateDump, encodeSnapshot(snap))) outReplies.push_back(std::move(f));
+}
+
+bool LinkSession::applyStaged(SynthEngine& current, SynthEngine*& swapTo) {
+    Staged* st = staged_.exchange(nullptr, std::memory_order_acquire);
+    if (!st) return false;
+    if (st->engine) {
+        swapTo = st->engine.get();
+    } else if (st->snapshot.engineId == current.info().id) {
+        for (const auto& kv : st->snapshot.params) current.setParameter(kv.first, kv.second);
+    } else {
+        st->failed = true; // mismatched engine and no prepared replacement: patch left intact
+    }
+    // Hand the object back; the control thread frees it. The slot is empty
+    // unless the control thread has not collected the previous one, which the
+    // endpoint's single pending restore rules out.
+    const bool ok = !st->failed; // read before the handoff: the control thread may free `st` at once
+    applied_.store(st, std::memory_order_release);
+    return ok;
+}
+
+bool LinkSession::collectApplied(std::unique_ptr<SynthEngine>& newLive,
+                                 std::vector<std::vector<std::uint8_t>>& outReplies) {
+    std::unique_ptr<Staged> st(applied_.exchange(nullptr, std::memory_order_acquire));
+    if (!st) return false;
+    if (st->failed) {
+        endpoint_.abortRestore();
+        outReplies.push_back(LinkEndpoint::errorFrame(ErrorCode::Internal, "restore could not be applied"));
+        return false;
+    }
+    if (st->engine) {
+        currentEngineId_ = st->snapshot.engineId;
+        newLive = std::move(st->engine);
+    }
+    endpoint_.markRestoreApplied();
+    endpoint_.acknowledge(outReplies);
     return true;
 }
 

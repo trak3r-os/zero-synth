@@ -9,6 +9,9 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -250,6 +253,31 @@ ZERO_TEST(Track3rLink, DuplicateRestoreIsIdempotent) {
     ZERO_CHECK(h2.staged.size() == 1);
 }
 
+ZERO_TEST(Track3rLink, SamePatchRestoredAgainLaterIsAppliedAgain) {
+    // Found on the Pi Zero: restore a patch, move a knob, restore the same patch
+    // again - the second restore used to be ACKed and silently NOT applied,
+    // because "same payload as the last applied restore" was remembered forever.
+    EndpointHarness h;
+    std::uint64_t now = 100000;
+    h.endpoint.setClock([&] { return now; });
+    LinkMessage req{MsgType::StateDump, 0, encodeSnapshot(sampleSnapshot())};
+    h.handle(req);
+    ZERO_CHECK(h.staged.size() == 1);
+    now += 5;
+    h.endpoint.markRestoreApplied();
+    // inside the retry window (the app retries a lost ACK after 3 s): ACK only
+    now += 3100;
+    auto retry = decodeAll(h.handle(req));
+    ZERO_CHECK(h.staged.size() == 1 && retry.size() == 1 && retry[0].type == MsgType::Ack);
+    // after the window the same patch is a new request: staged and applied again
+    now += LinkEndpoint::kRetryWindowMs + 1000;
+    auto again = h.handle(req);
+    ZERO_CHECK(h.staged.size() == 2 && again.empty()); // staged, ACK deferred until applied
+    h.endpoint.markRestoreApplied();
+    std::vector<std::vector<std::uint8_t>> acks;
+    ZERO_CHECK(h.endpoint.acknowledge(acks));
+}
+
 ZERO_TEST(Track3rLink, InterruptedTransferThenValidMessage) {
     // First fragment of a multi-frame transfer, then a fresh single-frame
     // message (sender restarted): the stale partial must not corrupt the new
@@ -313,26 +341,28 @@ ZERO_TEST(Track3rLink, SessionSameEngineRestoreAppliesAtBoundary) {
     live->setParameter(5, 0.1f);
 
     LinkSession session(EngineRegistry::instance(), "zero-os-pi");
-    // Build a restore snapshot targeting the same engine.
+    session.setCurrentEngine("analog");
     LinkSnapshot snap = sampleSnapshot();
     auto frame = encodeFrame(MsgType::StateDump, kLastFragmentFlag, encodeSnapshot(snap));
     std::vector<std::vector<std::uint8_t>> replies;
-    session.handleSysEx(payloadOf(frame), live.get(), replies);
+    session.handleSysEx(payloadOf(frame), replies);
     // Staged on the control side, not applied yet.
     ZERO_CHECK_NEAR(live->getParameter(5), 0.1f, 1e-6f);
     // Render boundary: apply.
-    std::unique_ptr<SynthEngine> swap;
+    SynthEngine* swap = nullptr;
     ZERO_CHECK(session.applyStaged(*live, swap));
-    ZERO_CHECK(!swap); // same engine: parameters applied in place
+    ZERO_CHECK(swap == nullptr); // same engine: parameters applied in place
     ZERO_CHECK_NEAR(live->getParameter(5), 0.709f, 1e-3);
     ZERO_CHECK_NEAR(live->getParameter(21), live->getParameter(5), 1e-6); // alias synced
-    // Acknowledge after the swap.
-    session.endpoint().markRestoreApplied();
-    ZERO_CHECK(session.endpoint().acknowledge(replies));
+    // Control side collects and acknowledges after the apply.
+    std::unique_ptr<SynthEngine> newLive;
+    ZERO_CHECK(session.collectApplied(newLive, replies));
+    ZERO_CHECK(newLive == nullptr);
     auto msgs = decodeAll(replies);
     ZERO_CHECK(msgs.size() == 1 && msgs[0].type == MsgType::Ack);
-    // Second applyStaged is a no-op.
+    // Nothing more to apply or collect.
     ZERO_CHECK(!session.applyStaged(*live, swap));
+    ZERO_CHECK(!session.collectApplied(newLive, replies));
 }
 
 ZERO_TEST(Track3rLink, SessionCrossEngineRestoreSwapsPreparedEngine) {
@@ -340,34 +370,50 @@ ZERO_TEST(Track3rLink, SessionCrossEngineRestoreSwapsPreparedEngine) {
     auto live = EngineRegistry::instance().create("analog");
     live->initialize(44100.0, 256);
     LinkSession session(EngineRegistry::instance(), "zero-os-pi");
+    session.setCurrentEngine("analog");
     LinkSnapshot snap = sampleSnapshot();
     snap.engineId = "phase";
     snap.patchName = "Glass Keys";
     auto frame = encodeFrame(MsgType::StateDump, kLastFragmentFlag, encodeSnapshot(snap));
     std::vector<std::vector<std::uint8_t>> replies;
-    session.handleSysEx(payloadOf(frame), live.get(), replies);
+    session.handleSysEx(payloadOf(frame), replies);
     ZERO_CHECK(replies.empty()); // staged, ack deferred
-    // Boundary: swap in the prepared engine; the old one stays intact until retired.
-    std::unique_ptr<SynthEngine> swap;
+    // Boundary: the audio side switches to the prepared engine; the old one stays intact.
+    SynthEngine* swap = nullptr;
     ZERO_CHECK(session.applyStaged(*live, swap));
-    ZERO_CHECK(swap != nullptr);
-    ZERO_CHECK(swap->info().id == "phase");
+    ZERO_CHECK(swap != nullptr && swap->info().id == "phase");
     ZERO_CHECK_NEAR(swap->getParameter(5), 0.709f, 1e-3);
+    // The control side takes ownership of that same engine and acks.
+    std::unique_ptr<SynthEngine> newLive;
+    ZERO_CHECK(session.collectApplied(newLive, replies));
+    ZERO_CHECK(newLive.get() == swap);
+    ZERO_CHECK(decodeAll(replies).size() == 1);
+    // The session now knows "phase" is live: restoring "phase" again is in place.
+    LinkSnapshot again = snap;
+    again.params = {{5, 0.25f}};
+    auto f3 = encodeFrame(MsgType::StateDump, kLastFragmentFlag, encodeSnapshot(again));
+    replies.clear();
+    session.handleSysEx(payloadOf(f3), replies);
+    SynthEngine* swap3 = nullptr;
+    ZERO_CHECK(session.applyStaged(*newLive, swap3));
+    ZERO_CHECK(swap3 == nullptr);
+    ZERO_CHECK_NEAR(newLive->getParameter(5), 0.25f, 1e-3);
+    ZERO_CHECK(session.collectApplied(newLive, replies));
     // Unknown engine id: rejected with ERROR, nothing staged, patch intact.
     float before = live->getParameter(5);
     LinkSnapshot bad = sampleSnapshot();
     bad.engineId = "nope";
     auto f2 = encodeFrame(MsgType::StateDump, kLastFragmentFlag, encodeSnapshot(bad));
     replies.clear();
-    session.handleSysEx(payloadOf(f2), live.get(), replies);
+    session.handleSysEx(payloadOf(f2), replies);
     auto msgs = decodeAll(replies);
     ZERO_CHECK(msgs.size() == 1 && msgs[0].type == MsgType::Error && msgs[0].payload[0] == 0x04);
-    std::unique_ptr<SynthEngine> swap2;
+    SynthEngine* swap2 = nullptr;
     ZERO_CHECK(!session.applyStaged(*live, swap2));
     ZERO_CHECK_NEAR(live->getParameter(5), before, 1e-6f); // current patch intact
 }
 
-ZERO_TEST(Track3rLink, SessionSnapshotReadOfLiveEngine) {
+ZERO_TEST(Track3rLink, SessionSnapshotReadAnsweredByAudioSide) {
     EngineRegistry::instance().registerBuiltinEngines();
     auto live = EngineRegistry::instance().create("phase");
     live->initialize(44100.0, 256);
@@ -375,7 +421,14 @@ ZERO_TEST(Track3rLink, SessionSnapshotReadOfLiveEngine) {
     LinkSession session(EngineRegistry::instance(), "zero-os-pi");
     auto req = encodeFrame(MsgType::StateDump, kLastFragmentFlag, {}); // empty payload = read
     std::vector<std::vector<std::uint8_t>> replies;
-    session.handleSysEx(payloadOf(req), live.get(), replies);
+    session.handleSysEx(payloadOf(req), replies);
+    ZERO_CHECK(replies.empty());                // only requested: the control side never reads the engine
+    session.pollReplies(replies);
+    ZERO_CHECK(replies.empty());                // the audio side has not answered yet
+    session.handleSysEx(payloadOf(req), replies); // a repeated request is the same request
+    live->setParameter(2, 0.5f);                // changes before the boundary are what gets read
+    session.serviceSnapshot(*live);             // render boundary
+    session.pollReplies(replies);
     auto msgs = decodeAll(replies);
     ZERO_CHECK(msgs.size() == 1 && msgs[0].type == MsgType::StateDump);
     LinkSnapshot out;
@@ -384,8 +437,85 @@ ZERO_TEST(Track3rLink, SessionSnapshotReadOfLiveEngine) {
     ZERO_CHECK(out.engineId == "phase");
     bool found = false;
     for (auto& kv : out.params)
-        if (kv.first == 2) { found = true; ZERO_CHECK_NEAR(kv.second, 0.66f, 1e-3); }
+        if (kv.first == 2) { found = true; ZERO_CHECK_NEAR(kv.second, 0.5f, 1e-3); }
     ZERO_CHECK(found);
+    for (const auto& f : replies) ZERO_CHECK(f.size() <= kTxPayloadBytes + 7);
+    // answered once: a second poll has nothing, and a new request works again
+    replies.clear();
+    session.pollReplies(replies);
+    ZERO_CHECK(replies.empty());
+    session.handleSysEx(payloadOf(req), replies);
+    session.serviceSnapshot(*live);
+    session.pollReplies(replies);
+    ZERO_CHECK(!replies.empty());
+}
+
+ZERO_TEST(Track3rLink, EveryEngineFitsOneSnapshot) {
+    // The snapshot's parameter count is one 7-bit byte: an engine with more
+    // than 127 parameters would be read partially. The session refuses that
+    // instead of sending a partial patch, so no built-in engine may exceed it.
+    EngineRegistry::instance().registerBuiltinEngines();
+    for (const auto& id : EngineRegistry::instance().engineIds()) {
+        auto e = EngineRegistry::instance().create(id);
+        ZERO_CHECK(e != nullptr);
+        if (!e) continue;
+        e->initialize(44100.0, 256);
+        if (e->parameterDescriptors().size() > LinkSession::kSnapshotMaxParams)
+            std::printf("  engine %s has %zu parameters\n", id.c_str(), e->parameterDescriptors().size());
+        ZERO_CHECK(e->parameterDescriptors().size() <= LinkSession::kSnapshotMaxParams);
+    }
+}
+
+ZERO_TEST(Track3rLink, SessionHandoffAcrossRealThreads) {
+    // A control thread stages restores and reads snapshots while a thread
+    // standing in for the audio worker applies them at "block boundaries".
+    // Meant to be run under -fsanitize=thread/address: the handoff is atomic
+    // pointers and counters only.
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto engineA = EngineRegistry::instance().create("analog");
+    engineA->initialize(44100.0, 256);
+    std::unique_ptr<SynthEngine> owner = std::move(engineA); // control side owns the live engine
+    LinkSession session(EngineRegistry::instance(), "zero-os-pi");
+    session.setCurrentEngine("analog");
+    SynthEngine* active = owner.get();
+    std::atomic<bool> stop{false};
+    std::atomic<int> swaps{0};
+    std::thread audio([&] {
+        std::vector<float> l(256), r(256);
+        while (!stop.load()) {
+            session.serviceSnapshot(*active);
+            SynthEngine* next = nullptr;
+            if (session.applyStaged(*active, next) && next) { active = next; swaps.fetch_add(1); }
+            active->process(l.data(), r.data(), 256);
+        }
+    });
+    std::vector<std::unique_ptr<SynthEngine>> graveyard;
+    const char* ids[] = {"phase", "analog", "phase", "analog"};
+    int expectedSwaps = 0;
+    for (const char* id : ids) {
+        LinkSnapshot snap = sampleSnapshot();
+        snap.engineId = id;
+        std::vector<std::vector<std::uint8_t>> replies;
+        session.handleSysEx(payloadOf(encodeFrame(MsgType::StateDump, kLastFragmentFlag, encodeSnapshot(snap))), replies);
+        session.handleSysEx(payloadOf(encodeFrame(MsgType::StateDump, kLastFragmentFlag, {})), replies);
+        bool acked = false, read = false;
+        for (int i = 0; i < 2000 && !(acked && read); ++i) {
+            std::unique_ptr<SynthEngine> newLive;
+            std::vector<std::vector<std::uint8_t>> out;
+            if (session.collectApplied(newLive, out)) {
+                acked = true;
+                if (newLive) { graveyard.push_back(std::move(owner)); owner = std::move(newLive); ++expectedSwaps; }
+            }
+            session.pollReplies(out);
+            if (!out.empty()) read = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ZERO_CHECK(acked && read);
+    }
+    stop = true;
+    audio.join();
+    ZERO_CHECK(swaps.load() == expectedSwaps && expectedSwaps == 4);
+    ZERO_CHECK(owner.get() == active);
 }
 
 // Regression for the reported wire bug: a single-frame message whose seq

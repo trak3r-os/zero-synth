@@ -87,7 +87,10 @@ snapshot, 0x04 unknown engine, 0x05 busy (restore pending), 0x06 internal.
   fallback to MIDI CC map only.
 - A restore is validated whole before staging; a missing engine, malformed
   transfer or timeout leaves the current patch intact. A retried identical
-  restore (same payload) is ACKed without applying twice.
+  restore (same payload) is ACKed without applying twice **only for 4 s after
+  it was applied** (the Tracker app retries a lost ACK after 3 s). The same
+  patch sent later is a new request and is applied again: the player may have
+  moved a knob in between.
 - Tests: serialization round-trip, fragmentation/reassembly, truncated/
   invalid/oversized/unknown-type messages, out-of-order fragments,
   restore validation, duplicate and interrupted requests, and the full

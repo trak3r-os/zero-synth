@@ -96,3 +96,38 @@ ZERO-OS.
   controller; no simultaneous gadget mode on the same port.
 - Tracker: 44.1 kHz fixed UAC2 clock; MK66 CPU budget is tight, so heavy
   SysEx traffic should be throttled (TRACK3R LINK fragments messages).
+
+## 8. Live LINK on the Pi Zero
+
+The daemon answers TRACK3R LINK SysEx on its ALSA sequencer client `zero-os` (port `ZERO-OS MIDI`):
+HELLO, snapshot read (empty StateDump) and restore (StateDump with a snapshot). Wire format and limits:
+[TRACK3R_LINK_PROTOCOL.md](TRACK3R_LINK_PROTOCOL.md). The Tracker side is [tracker/zero-link/](../tracker/zero-link/README.md).
+
+How it behaves, and why it is safe on the audio thread:
+
+- A restore is validated and, if it names another engine, the replacement is created and initialised on the
+  control thread. The audio thread only takes the finished object at a block boundary and hands it back; it
+  never allocates or frees. The ACK is sent after the swap. The old engine is deleted only after the panel
+  thread has moved to the new one.
+- A snapshot read is answered from parameter values the audio thread copies at a block boundary; a patch with
+  more than 127 parameters is refused with an Error frame, never truncated. The patch name is always `(live)`.
+- Frames the daemon emits are at most 199 bytes (the Tracker drops 255+ byte SysEx on USB-in).
+- A repeated identical restore is only ACKed (not applied again) within 4 s of its application; later it is
+  applied again.
+- The daemon applies any valid restore it receives. If nothing reads the Tracker's USB MIDI port, the Tracker
+  holds the app's frames and delivers them when a reader opens the port, so an old RESTORE can arrive late.
+
+Checking the Pi side without a Tracker: `zero-link-probe` (installed in `/opt/zero-os/bin` on the bench Pi,
+built with the other tools when ALSA is available) runs the same protocol core that is compiled into the
+`.tmod` against the running daemon:
+
+```sh
+zero-link-probe ping                                   # peer id and protocol version
+zero-link-probe capture stash cc:21:100 wait:300 capture unstash restore wait:300 capture
+#   capture A, change macro 1, capture B, bring A back, restore it, capture again: the last CRC equals A's
+zero-link-probe capture stash craft:analog restore wait:200 capture unstash restore wait:200 capture
+#   swap to another engine through a restore and back
+```
+
+It is not a Tracker: USB-MIDI transport, the Tracker's SysEx limits and the OS's io table are not exercised.
+What was run, where, and what is still unproven: [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).

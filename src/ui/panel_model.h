@@ -14,6 +14,7 @@
 #include "ui/panel_settings.h"
 #include "ui/panel_telemetry.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -59,6 +60,13 @@ public:
     // Adopt an engine owned by the host (e.g. the daemon's live engine), so
     // panel edits apply to the engine that is actually rendering audio.
     void adoptExternalEngine(SynthEngine* e);
+    // Engine swap while the panel thread runs: the host thread posts the new
+    // engine, the panel thread (PanelWorker::run) adopts it between two
+    // iterations, and adoptedEngine() tells the host when nothing in the panel
+    // can still reach the previous one, so it may be deleted.
+    void postEngine(SynthEngine* e) { postedEngine_.store(e, std::memory_order_release); }
+    bool applyPostedEngine();
+    SynthEngine* adoptedEngine() const { return adopted_.load(std::memory_order_acquire); }
     // When set, parameter and preset writes are delivered through this sink
     // instead of calling the engine directly (audio-thread command path).
     void setCommandSink(std::function<void(const PanelCommand&)> sink) {
@@ -137,6 +145,8 @@ private:
     unsigned int maxBlockSize_;
 
     SynthEngine* engine_ = nullptr; // live engine (owned or external)
+    std::atomic<SynthEngine*> postedEngine_{nullptr};
+    std::atomic<SynthEngine*> adopted_{nullptr}; // mirror of engine_ for other threads
     std::unique_ptr<SynthEngine> ownedEngine_;
     std::vector<std::string> engineIds_;
     std::vector<std::string> presetNames_, presetPaths_;

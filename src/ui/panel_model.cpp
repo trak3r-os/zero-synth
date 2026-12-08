@@ -89,6 +89,7 @@ bool PanelModel::selectEngine(const std::string& id) {
     if (!e->initialize(sampleRate_, maxBlockSize_)) return false;
     ownedEngine_ = std::move(e);
     engine_ = ownedEngine_.get();
+    adopted_.store(engine_, std::memory_order_release);
     presetName_ = "(factory)";
     screen_ = PanelScreen::Home;
     cursor_ = 0;
@@ -103,6 +104,7 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
     if (!e) return;
     ownedEngine_.reset();
     engine_ = e; // non-owning
+    adopted_.store(e, std::memory_order_release);
     presetName_ = "(factory)";
     screen_ = PanelScreen::Home;
     cursor_ = 0;
@@ -110,6 +112,13 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
     settingsEditing_ = false;
     rebuildMacros();
     refreshPresetList();
+}
+
+bool PanelModel::applyPostedEngine() {
+    SynthEngine* e = postedEngine_.exchange(nullptr, std::memory_order_acquire);
+    if (!e) return false;
+    adoptExternalEngine(e);
+    return true;
 }
 
 std::string PanelModel::currentEngineId() const {

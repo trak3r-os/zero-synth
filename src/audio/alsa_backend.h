@@ -41,6 +41,11 @@ public:
     // bounded MIDI queue and apply events/preset changes at block boundaries.
     void setBlockHook(std::function<void()> hook) { blockHook_ = std::move(hook); }
 
+    // Audio thread only, from the block hook: render this engine from the next
+    // process() call on. The hook uses it after a LINK restore swapped the
+    // engine; the host retires the old engine only after the swap is reported.
+    void setEngine(SynthEngine* engine) { engine_ = engine; }
+
 private:
     bool recover(int err);
     static constexpr unsigned int kMaxConsecutiveErrors = 50;

@@ -4,11 +4,11 @@ An app for the Polyend Tracker running TRACK3R-OS. It stores the engine and patc
 sounding **in the song** and sends them back later, over the TRACK3R LINK SysEx protocol
 ([wire format](../../docs/TRACK3R_LINK_PROTOCOL.md)).
 
-> **Status: built and host-tested only.** It builds into a `.tmod` that passes the SDK's own
-> `verify`, and its real source runs on the host against the real ZERO-OS LINK endpoint. It has
-> **never run on a Tracker**, and the ZERO-OS daemon on the Pi has live LINK switched off (see
-> [Blockers](#blockers-before-it-can-work-end-to-end)). Nothing here is evidence that it works on
-> hardware.
+> **Status: built, host-tested, and run once on a Tracker unit against hand-sent replies.** It builds
+> into a `.tmod` that passes the SDK's own `verify`; its real source runs on the host against the real
+> ZERO-OS LINK endpoint; the Tracker-side session loaded it on a unit (image `v1.4.2-b1` `cff0316d`,
+> ABI 1.15) and drove PING / CAPTURE / RESTORE with frames sent from a PC. It has **never talked to a
+> real ZERO-OS endpoint on a Tracker** (see [What is still unproven](#what-is-still-unproven-end-to-end)).
 
 ## Using it
 
@@ -93,13 +93,19 @@ These are simulations written by the same author as the app. They cannot show Tr
 SDK allows an app 4 ms per call; the CRC and copies here are small but **unmeasured on the unit**),
 real SysEx delivery over USB, or the first-launch confirm.
 
-## Blockers before it can work end to end
+## What is still unproven end to end
 
-1. **Live LINK is off on the Pi.** The installed unit starts with `--no-link`. With LINK on, a restore
-   that changes engine leaves the ALSA backend rendering the retired engine (it keeps the original
-   pointer), and snapshots are read from the live engine on the MIDI thread while the audio thread
-   can replace it. Both are known and unfixed ([status](../../docs/DEVELOPMENT_STATUS.md)); fix them
-   before removing `--no-link`.
+1. **Live LINK in the daemon is on** (the unit no longer passes `--no-link`) after the engine-swap and
+   threading fixes in [DEVELOPMENT_STATUS](../../docs/DEVELOPMENT_STATUS.md). `zero-link-probe` drives
+   the daemon with this app's own `zl_core.h` over ALSA sequencer SysEx; that is the Pi side of the
+   wire, not a Tracker.
 2. **Physical test, owed:** Tracker ↔ Pi Zero in the `standalone` profile (and Audioface), capture →
    save → power-cycle → restore with two songs on different engines, an old song, the app missing,
-   the Pi unplugged.
+   the Pi unplugged. The Tracker-side session checked the app on a unit with a PC playing ZERO-OS
+   (hand-sent frames): PING, CAPTURE (single and multi-frame replies, 127 parameters), RESTORE and the
+   first-launch confirm; it found no problem and has no per-call `input()` timing.
+3. **Stale frames.** If nothing reads the Tracker's USB MIDI port, the unit holds the app's frames and
+   delivers them when a reader appears (19 old CAPTURE requests were seen). A stale RESTORE would be
+   applied late: ZERO-OS applies any valid restore it receives.
+4. **Parameter count ≤ 127.** The snapshot count is one 7-bit byte; ZERO-OS refuses to send a patch
+   with more parameters (no built-in engine has).

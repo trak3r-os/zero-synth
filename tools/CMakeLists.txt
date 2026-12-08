@@ -17,3 +17,11 @@ add_executable(zero-oled-shot oled_shot.cpp)
 target_link_libraries(zero-oled-shot PRIVATE zero_core)
 
 add_executable(zero-mix-wav mix_wavs.cpp)
+
+# Drives a running daemon over ALSA sequencer SysEx with the Tracker app's own protocol core
+# (tracker/zero-link/zl_core.h): stands in for a Tracker when none is attached. ALSA only.
+if(ZERO_HAS_ALSA)
+  add_executable(zero-link-probe link_probe.cpp)
+  target_link_libraries(zero-link-probe PRIVATE zero_core)
+  target_include_directories(zero-link-probe PRIVATE ${CMAKE_SOURCE_DIR}/tracker/zero-link)
+endif()

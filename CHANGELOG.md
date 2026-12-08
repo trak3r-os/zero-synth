@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — live LINK made safe and enabled, 2026-12-08
+
+- The installed unit no longer passes `--no-link`. Fixed first: engine swap left the ALSA backend
+  rendering a freed engine (`AlsaAudioBackend::setEngine`); `LinkSession` is now a lock-free
+  handoff (staged restore and snapshot reads cross threads by atomics, the audio thread never
+  allocates or frees; ThreadSanitizer-clean test); the panel adopts a swapped engine on its own
+  thread (`PanelModel::postEngine`); snapshots with more than 127 parameters are refused, not cut.
+- **LINK replies now actually leave the daemon** over ALSA: the SysEx event lacked the variable-length
+  flag and was rejected silently. Failures are counted and logged.
+- Restoring the same patch a second time was ACKed but never applied (the duplicate check never expired); it now only applies to a retry within 4 s.
+- New tool `zero-link-probe`: drives a running daemon with the Tracker app's own protocol core.
+
 ## Unreleased — `zero_link.tmod`, LINK frames capped at 192 bytes, 2026-12-08
 
 - **New Tracker app** in `tracker/zero-link/` (capture / restore / ping over TRACK3R LINK, project

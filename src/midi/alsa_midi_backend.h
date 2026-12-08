@@ -33,6 +33,7 @@ public:
 private:
     _snd_seq* seq_ = nullptr;
     int port_ = -1;
+    unsigned sysexSendErrors_ = 0;
     MidiParser parser_; // persists across poll() calls for fragmented SysEx
 };
 

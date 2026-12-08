@@ -30,7 +30,7 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
 | Real app source through the SDK ABI with a fake host | **simulator-tested, pass** | suite `ZeroLinkApp` (5 cases, `-DZERO_O3M_SDK_DIR=...`): `ctest` → **33/33** |
 | Outgoing LINK frames ≤ 199 bytes on the wire | **changed + tested** | `kTxPayloadBytes = 192` (was 256); tests updated (`Track3rLink` frame counts) and a cross-check pins the app's constant to it. The reason (USB-in drops 255+ byte SysEx) comes from the Tracker-side session and is **not measured here** |
 | Tracker timing of the app (4 ms per call), real SysEx over USB, first-launch confirm | **NOT verified — hardware-pending** | no Tracker in this session |
-| Live LINK in the daemon | **still off (`--no-link`) and still unsafe to enable** | ALSA backend keeps the original engine pointer after a restore swap; snapshots read the live engine from the MIDI thread. Unchanged; fix before enabling |
+| Live LINK in the daemon | **fixed and enabled in the unit, see the next section** | was off and unsafe |
 
 ## 2026-12-08 (evening) — TRACK3R-OS review, full-tree verification
 
@@ -48,6 +48,27 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
   `-fsanitize=address,undefined`: 31/31 suites, 237/237 cases, no reports. The Pi Zero runs the commit
   `580b414` panel daemon (`zero-os.service` active, `armv6l`); the standalone
   profile code of `397265f` was not built or run on the board.
+
+## 2026-12-08 (late night) — live LINK made safe and enabled
+
+Bugs found and fixed in the daemon (all of them were behind `--no-link`, so none ran in production):
+
+1. **Use-after-free on engine swap.** `AlsaAudioBackend` kept rendering the engine pointer it was opened with after a restore replaced it. New `setEngine()`, called by the audio thread's block hook.
+2. **Control thread read the live engine** (snapshots, current engine id) while the audio thread could replace it, and the staged restore (`LinkSession`) was shared between threads with no synchronisation. Now: a prepared restore is one heap object handed over by an atomic pointer and handed back the same way (the audio thread never frees); a snapshot read is a request counter the audio thread answers into a preallocated slot; the control thread owns every engine and frees the old one only after the panel thread has adopted the new one (`PanelModel::postEngine` / `adoptedEngine`).
+3. **A restore used `panel.adoptExternalEngine()` from the audio thread** (allocating, racing the panel thread). Replaced by the posted-engine handshake.
+4. **ThreadSanitizer found a read of the handed-over object after the handoff** in my own first version of `applyStaged`; fixed before it shipped.
+5. **No LINK reply ever left the daemon over ALSA.** `AlsaMidiBackend::sendSysEx` built the event without `SND_SEQ_EVENT_LENGTH_VARIABLE`, so the kernel rejected it and the error was ignored. Found by driving the daemon with `zero-link-probe`; now uses `snd_seq_ev_set_sysex` and counts/logs failures.
+6. **Restoring the same patch twice silently did nothing.** The endpoint remembered the last applied restore forever and ACKed an identical one without applying it; found on the Pi when a capture / change / restore sequence left the change in place. Now the duplicate window is 4 s (`kRetryWindowMs`); test `SamePatchRestoredAgainLaterIsAppliedAgain`.
+7. A snapshot whose engine has more than 127 parameters is refused with an Error frame instead of being truncated (the count is one 7-bit byte). A test checks that no built-in engine exceeds 127.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| LINK handoff between a control thread and an audio-like thread | **simulator-tested** | `Track3rLink.SessionHandoffAcrossRealThreads` (4 engine swaps + snapshot reads), run under **ThreadSanitizer: clean** (`setarch x86_64 -R`, 3 runs) |
+| Daemon (ALSA seq, `--pcm null`) driven by `zero-link-probe`, which runs the app's own `zl_core.h` | **host-tested** | ping, capture, change a macro by CC, restore, capture again: the snapshot CRC after the restore equals the first capture and differs from the changed state; `craft:phase` / `craft:analog` restores swap engines and ACK; every run: 0 dropped frames, largest frame 131 bytes |
+| Host suites | **pass** | `ctest` 33/33, 253/253 cases in `zero_tests` |
+| **Pi Zero (armv6l, native build) driven by `zero-link-probe` over ALSA seq** | **hardware-tested for the Pi side; no Tracker involved** | daemon built on the board from this tree, installed with `--no-link` removed from the `panel.conf` drop-in (backup `panel.conf.bak.*`, previous binaries kept as `zero-os-daemon.prev4` / `.prev5`). On the service engine `chorus_poly`: ping / capture OK; capture, change by CC, restore, capture returns the original snapshot CRC (`b906a0a9`; the changed state was `3af08cfe`); a second restore of the same patch 5 s later, after another change, is applied; `craft:analog` restore swaps engine, ACKs, and restoring the stashed `chorus_poly` snapshot swaps back; frames sent: largest 112 bytes; 0 dropped; service stayed active, no error in the journal |
+
+The Pi-side run used the installed unit as it was on the board (older than the repo's unit: no `--config`), only with `--no-link` removed, so the repo's updated `systemd/zero-os.service` was NOT installed there. Unchanged, and a limit of what this proves: the probe is not a Tracker and USB MIDI transport is not exercised; the panel still reads live engine values from its own thread (a separate known item). A restore frame that sat in the Tracker's USB buffer (reported by the Tracker-side session: the unit holds app frames when nothing reads the port) can arrive late; ZERO-OS applies whatever valid restore arrives.
 
 ## 2026-12-08 (later) — encoder fix, menu navigation, Settings screen
 
@@ -178,12 +199,11 @@ Ethernet (SSH, no root):
   scripts. The systemd unit uses a dedicated account and requires ALSA.
   The USB Ethernet bench can use the ALSA Loopback PCM while keeping SSH
   available for deployment. [Installation](INSTALLATION.md).
-- The installed unit disables live TRACK3R LINK snapshots. In the current
-  daemon the ALSA backend retains the original engine pointer after a LINK
-  restore swaps the active engine and retires the original. The polling
-  path also reads the active engine while the audio thread can replace it.
-  Fix ownership and publish state across the render boundary before enabling
-  live snapshots. [Daemon](../src/app/daemon_main.cpp),
+- *(Resolved 2026-12-08, see the LINK section at the top.)* The installed unit
+  used to disable live TRACK3R LINK snapshots: the ALSA backend retained the
+  original engine pointer after a LINK restore swapped the active engine, and
+  the polling path read the active engine while the audio thread could replace
+  it. Both are fixed; the unit now starts with LINK on. [Daemon](../src/app/daemon_main.cpp),
   [ALSA backend](../src/audio/alsa_backend.cpp).
 - The installed unit runs headless. The panel and MIDI loop currently
   share a single-producer queue, and the panel reads live engine state

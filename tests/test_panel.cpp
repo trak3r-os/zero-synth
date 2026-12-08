@@ -421,3 +421,23 @@ ZERO_TEST(Panel, SettingsScreenRendersAndWorksWithoutEngine) {
     ZERO_CHECK(lines[1].find("80%") != std::string::npos);
     for (const auto& l : lines) ZERO_CHECK(l.size() <= 16);
 }
+
+ZERO_TEST(Panel, PostedEngineIsAdoptedOnThePanelThreadAndReported) {
+    // A LINK restore swaps the live engine: the host posts the new one and may
+    // delete the old one only once adoptedEngine() says the panel moved over.
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto a = EngineRegistry::instance().create("analog");
+    auto b = EngineRegistry::instance().create("phase");
+    a->initialize(44100.0, 256);
+    b->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), "presets");
+    p.adoptExternalEngine(a.get());
+    ZERO_CHECK(p.adoptedEngine() == a.get());
+    p.postEngine(b.get());
+    ZERO_CHECK(p.adoptedEngine() == a.get());   // not yet: nothing runs the panel thread
+    ZERO_CHECK(p.engine() == a.get());
+    ZERO_CHECK(p.applyPostedEngine());          // what PanelWorker::run does each iteration
+    ZERO_CHECK(p.adoptedEngine() == b.get() && p.engine() == b.get());
+    ZERO_CHECK(p.currentEngineId() == "phase");
+    ZERO_CHECK(!p.applyPostedEngine());         // consumed
+}

@@ -53,6 +53,12 @@ scripts/render-demo.sh demo.wav 4 sine
 10. For a connected OLED and encoder, run `sudo scripts/setup-hardware.sh`
     and follow the panel wiring instructions for the chosen revision.
 
+11. **TRACK3R LINK is on** in the installed unit (the Tracker app `zero_link.tmod` stores and
+    restores the sounding patch over SysEx; see [TRACK3R_INTEGRATION.md](TRACK3R_INTEGRATION.md#8-live-link-on-the-pi-zero)).
+    To turn it off, add `--no-link` to the `ExecStart` of the unit (or of the `panel.conf` drop-in,
+    which carries its own `ExecStart`); an install made before 2026-12-08 has `--no-link` there
+    and must have it removed by hand (`sudo systemctl edit zero-os`, then restart).
+
 Use `zero-os-daemon --offline` for a WAV smoke test. The installed service
 requires ALSA and reports a startup error if its PCM cannot open. It starts
 headless with live snapshot handling disabled pending the thread ownership

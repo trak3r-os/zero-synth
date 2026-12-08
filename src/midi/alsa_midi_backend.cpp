@@ -7,6 +7,7 @@
 
 #include <alsa/asoundlib.h>
 
+#include <cstdio>
 #include <vector>
 
 namespace zero {
@@ -34,10 +35,17 @@ bool AlsaMidiBackend::sendSysEx(const std::vector<std::uint8_t>& frame) {
     snd_seq_ev_set_source(&ev, port_);
     snd_seq_ev_set_subs(&ev); // broadcast to subscribers (e.g. the Tracker via Audioface)
     snd_seq_ev_set_direct(&ev);
-    ev.type = SND_SEQ_EVENT_SYSEX;
-    ev.data.ext.len = frame.size();
-    ev.data.ext.ptr = const_cast<std::uint8_t*>(frame.data());
-    return snd_seq_event_output_direct(seq_, &ev) >= 0;
+    // snd_seq_ev_set_sysex also sets SND_SEQ_EVENT_LENGTH_VARIABLE; without it
+    // the kernel treats the event as fixed-size and rejects it, so no LINK
+    // reply ever left the daemon.
+    snd_seq_ev_set_sysex(&ev, frame.size(), const_cast<std::uint8_t*>(frame.data()));
+    const int rc = snd_seq_event_output_direct(seq_, &ev);
+    if (rc < 0) {
+        ++sysexSendErrors_;
+        if (sysexSendErrors_ == 1)
+            std::fprintf(stderr, "[zero-os] MIDI: SysEx reply failed: %s (further failures counted only)\n", snd_strerror(rc));
+    }
+    return rc >= 0;
 }
 
 bool AlsaMidiBackend::connectFrom(int client, int port) {

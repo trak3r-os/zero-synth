@@ -227,6 +227,9 @@ int main(int argc, char** argv) {
 #ifdef ZERO_HAS_ALSA
     AlsaMidiBackend midi;
     AlsaAudioBackend audio;
+    // Engines swapped out by a LINK restore, kept until the panel thread no
+    // longer references them (see reapEngines). Control thread only.
+    std::vector<std::unique_ptr<SynthEngine>> zombies;
 
     // One full audio+MIDI session on an already-resolved PCM. Runs the audio
     // worker and the control poll loop until the device fails or a stop is
@@ -261,49 +264,74 @@ int main(int argc, char** argv) {
         // boundaries via the backend's block hook. The drain buffer is
         // allocated here, before the worker starts — the hook itself never
         // allocates.
-        ParameterId volId = findVolumeParamId(*engine);
+        // Engine ownership: the control thread owns every engine (`engine` is
+        // the live one); the audio thread works on the raw pointer `active`
+        // and switches it only through LinkSession::applyStaged(), then
+        // reports the swap. The control thread takes ownership of the new
+        // engine and retires the old one only after the panel let go of it.
+        SynthEngine* active = engine.get();
+        ParameterId volId = findVolumeParamId(*active);
         std::vector<MidiEvent> blockEvents;
         blockEvents.reserve(64);
         unsigned int lastPresetHead = presetHead.load(std::memory_order_acquire);
         // TRACK3R LINK session: SysEx is handled on the control (poll) thread;
         // staged restores are applied here at the render boundary and acked
-        // after the swap. Swapped-out engines are retired on the poll thread.
+        // after the swap; snapshot reads are answered from values the audio
+        // thread copies here (never read from the control thread).
         link::LinkSession linkSession(EngineRegistry::instance(), "zero-os-pizero", sampleRate, block);
-        std::atomic<bool> restoreApplied{false};
-        std::atomic<SynthEngine*> retiredEngine{nullptr};
+        linkSession.setCurrentEngine(engine->info().id);
         audio.setBlockHook([&] {
             if (queue.overflowed()) {
                 // Dropped events may include a Note Off: panic so no note
                 // can sustain forever.
                 queue.clearOverflow();
-                engine->handleEvent(MidiEvent{MidiEventType::ControlChange, 0, 120, 0, 0, 0, {}});
+                active->handleEvent(MidiEvent{MidiEventType::ControlChange, 0, 120, 0, 0, 0, {}});
             }
             // Preset command from the panel (validated loader, audio thread).
             unsigned int h = presetHead.load(std::memory_order_acquire);
             if (h != lastPresetHead) {
                 std::string err;
-                if (!loadPresetIntoEngine(presetSlots[h], *engine, err)) ++presetErrors;
+                if (!loadPresetIntoEngine(presetSlots[h], *active, err)) ++presetErrors;
                 lastPresetHead = h;
             }
-            // Apply a staged TRACK3R LINK restore at the render boundary.
-            std::unique_ptr<SynthEngine> newEngine;
-            if (linkSession.applyStaged(*engine, newEngine)) {
-                if (newEngine) {
-                    retiredEngine.store(engine.release()); // retired off the audio thread
-                    engine.reset(newEngine.release());
-                    panel.adoptExternalEngine(engine.get()); // keep the panel on the live engine
-                }
-                restoreApplied.store(true, std::memory_order_release);
+            // TRACK3R LINK at the render boundary: answer a snapshot request,
+            // then apply a staged restore (a prepared engine is only switched
+            // to here; the control thread takes it over and frees the old one).
+            linkSession.serviceSnapshot(*active);
+            SynthEngine* next = nullptr;
+            if (linkSession.applyStaged(*active, next) && next) {
+                active = next;
+                audio.setEngine(active);
+                volId = findVolumeParamId(*active);
             }
             blockEvents.clear();
             queue.drain(blockEvents, 64); // bounded drain into preallocated storage
             for (auto& ev : blockEvents) {
                 if (ev.type == MidiEventType::ControlChange && ev.data1 == 7 && volId != 0)
-                    engine->setParameter(volId, ev.data2 / 127.0f);
+                    active->setParameter(volId, ev.data2 / 127.0f);
                 else if (ev.type != MidiEventType::SysEx)
-                    engine->handleEvent(ev);
+                    active->handleEvent(ev);
             }
         });
+        // Control side of a restore: take over the engine the audio thread
+        // switched to, move the panel onto it, send the deferred ACK.
+        auto collectLink = [&] {
+            std::vector<std::vector<std::uint8_t>> replies;
+            std::unique_ptr<SynthEngine> newLive;
+            if (linkSession.collectApplied(newLive, replies) && newLive) {
+                zombies.push_back(std::move(engine)); // the audio thread already left it
+                engine = std::move(newLive);
+                if (panelWorker) panel.postEngine(engine.get());
+                else panel.adoptExternalEngine(engine.get());
+                std::printf("[zero-os] LINK restore applied: engine %s\n", engine->info().id.c_str());
+            }
+            for (auto& r : replies) midi.sendSysEx(r);
+        };
+        // An engine can be deleted once the panel thread runs on the live one.
+        auto reapEngines = [&] {
+            if (!zombies.empty() && (!panelWorker || panel.adoptedEngine() == engine.get()))
+                zombies.clear();
+        };
         std::atomic<bool> running{true};
         std::thread audioThread([&] {
             audio.run();
@@ -317,7 +345,7 @@ int main(int argc, char** argv) {
                     // TRACK3R LINK: handled on this control thread, replies sent
                     // back over MIDI out; never queued into the audio path.
                     std::vector<std::vector<std::uint8_t>> replies;
-                    if (useLink) linkSession.handleSysEx(ev.sysex, engine.get(), replies);
+                    if (useLink) linkSession.handleSysEx(ev.sysex, replies);
                     for (auto& r : replies) midi.sendSysEx(r);
                     continue;
                 }
@@ -326,19 +354,16 @@ int main(int argc, char** argv) {
                 queue.push(ev); // bounded: drops + latches overflow, never blocks
             }
             events.clear();
-            // Retire engines swapped out at the last render boundary (off the
-            // audio thread) and acknowledge applied restores after the swap.
-            if (SynthEngine* old = retiredEngine.exchange(nullptr)) delete old;
-            if (restoreApplied.exchange(false)) {
-                linkSession.endpoint().markRestoreApplied();
-                std::vector<std::vector<std::uint8_t>> replies;
-                if (linkSession.endpoint().acknowledge(replies))
-                    for (auto& r : replies) midi.sendSysEx(r);
-            }
+            std::vector<std::vector<std::uint8_t>> pending;
+            linkSession.pollReplies(pending); // a finished snapshot read
+            for (auto& r : pending) midi.sendSysEx(r);
+            collectLink();
+            reapEngines();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         audio.stop();
         if (audioThread.joinable()) audioThread.join();
+        collectLink(); // a restore applied just before the stop still hands over its engine
         // Device error or stop: release every voice so no note can sustain
         // into a disconnected Tracker. Safe here — the audio thread is joined.
         engine->reset();

@@ -14,6 +14,7 @@
 #include "core/engine_registry.h"
 #include "core/parameter.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -149,6 +150,17 @@ public:
     // there is nothing to acknowledge.
     bool acknowledge(std::vector<std::vector<std::uint8_t>>& outReplies);
     bool restorePending() const { return restorePending_; }
+    // The staged restore could not be applied: forget it so a retry is staged
+    // again instead of being refused as Busy or ACKed as already applied.
+    void abortRestore();
+
+    // A retried restore is ACKed without applying it again only for this long
+    // after it was applied (the Tracker app retries a lost ACK after 3 s).
+    // Later, the same patch sent again is a new request: the player may have
+    // moved a knob since, and must get the patch back.
+    static constexpr std::uint64_t kRetryWindowMs = 4000;
+    // Test hook: replaces the monotonic millisecond clock.
+    void setClock(std::function<std::uint64_t()> clock) { clock_ = std::move(clock); }
 
     static std::vector<std::uint8_t> ackFrame(MsgType acked);
     static std::vector<std::uint8_t> errorFrame(ErrorCode code, const std::string& message);
@@ -161,40 +173,101 @@ private:
     bool restorePending_ = false;
     std::uint64_t lastRestoreHash_ = 0;
     bool lastRestoreApplied_ = false;
+    std::uint64_t lastRestoreAppliedAtMs_ = 0;
+    std::function<std::uint64_t()> clock_;
+    std::uint64_t nowMs() const;
 };
 
-// Host-side session: ties the endpoint to the engine registry and owns the
-// staged restore. Control side: handleSysEx(). Audio side (render boundary):
-// applyStaged() swaps in a prepared engine or applies parameters to the live
-// one; the host then calls markRestoreApplied()/acknowledge().
+// Host-side session: ties the endpoint to the engine registry. Three threads
+// touch it, and every cross-thread handoff is an atomic pointer or counter:
+//
+//   control (MIDI poll) thread — handleSysEx(), pollReplies(), collectApplied()
+//   audio thread (render boundary) — applyStaged(), serviceSnapshot()
+//
+// The audio thread never allocates, locks or deletes: a restore is prepared
+// (engine created, initialized, parameters applied) on the control thread and
+// published as one heap object; the audio thread takes it, applies it and
+// hands the same object back. A snapshot read is a request counter the audio
+// thread answers by copying parameter values into a preallocated slot; the
+// control thread builds and fragments the reply from the slot. The session
+// never reads the live engine from the control thread.
 class LinkSession {
 public:
+    // Largest parameter count a snapshot carries (the wire format's count is
+    // one 7-bit byte).
+    static constexpr std::size_t kSnapshotMaxParams = 127;
+
     LinkSession(EngineRegistry& registry, std::string deviceId, double sampleRate = 44100.0,
                 unsigned int maxBlockSize = 256);
+    ~LinkSession();
+    LinkSession(const LinkSession&) = delete;
+    LinkSession& operator=(const LinkSession&) = delete;
 
-    // Control side: one received SysEx payload (as in MidiEvent::sysex).
-    void handleSysEx(const std::vector<std::uint8_t>& payload, const SynthEngine* current,
+    // Control side, before the audio thread starts: the engine that is live.
+    void setCurrentEngine(const std::string& engineId) { currentEngineId_ = engineId; }
+
+    // Control side: one received SysEx payload (as in MidiEvent::sysex). A
+    // snapshot read is only requested here; its reply comes from pollReplies().
+    void handleSysEx(const std::vector<std::uint8_t>& payload,
                      std::vector<std::vector<std::uint8_t>>& outReplies);
 
-    // Render boundary: applies a staged restore. If the snapshot targets a
-    // different engine, a fully prepared replacement is moved into
-    // `outNewEngine` (caller swaps and retires the old engine off the audio
-    // thread); otherwise the parameters are applied to `current` directly.
-    // Returns true when a restore was applied.
-    bool applyStaged(SynthEngine& current, std::unique_ptr<SynthEngine>& outNewEngine);
+    // Control side, every loop iteration: replies that were waiting for the
+    // audio thread (a finished snapshot read).
+    void pollReplies(std::vector<std::vector<std::uint8_t>>& outReplies);
+
+    // Audio side, every block boundary: answers a pending snapshot request
+    // (copies into a preallocated slot; no allocation).
+    void serviceSnapshot(const SynthEngine& current);
+
+    // Audio side, every block boundary: applies a staged restore. When the
+    // snapshot targets another engine, `swapTo` is set to the prepared engine
+    // (still owned by the session): the caller must start using it before the
+    // next process() call and never touch `current` again. Otherwise the
+    // parameters are applied to `current`. Returns true when a restore was
+    // applied. Never allocates or frees.
+    bool applyStaged(SynthEngine& current, SynthEngine*& swapTo);
+
+    // Control side, every loop iteration: collects what the audio thread
+    // applied. If an engine was swapped in, its ownership moves to `newLive`
+    // (the caller now owns the live engine and must retire the old one only
+    // after nothing reads it). The deferred ACK is appended to `outReplies`.
+    // Returns true when a restore was collected.
+    bool collectApplied(std::unique_ptr<SynthEngine>& newLive,
+                        std::vector<std::vector<std::uint8_t>>& outReplies);
 
     LinkEndpoint& endpoint() { return endpoint_; }
 
+    // Counters (control side reads; relaxed).
+    std::uint32_t snapshotsTruncated() const { return snapshotsTruncated_.load(std::memory_order_relaxed); }
+
 private:
+    struct Staged {
+        LinkSnapshot snapshot;
+        std::unique_ptr<SynthEngine> engine; // prepared replacement, if the engine differs
+        bool failed = false;                 // set by the audio thread when it could not apply
+    };
+    struct SnapshotSlot {
+        char engineId[64];
+        std::uint32_t count = 0;
+        bool truncated = false;
+        ParameterId ids[kSnapshotMaxParams];
+        float values[kSnapshotMaxParams];
+    };
+
     EngineRegistry& registry_;
     double sampleRate_;
     unsigned int maxBlockSize_;
     LinkDecoder decoder_;
     LinkEndpoint endpoint_;
-    LinkSnapshot staged_;
-    std::unique_ptr<SynthEngine> stagedEngine_; // prepared off the audio thread
-    bool hasStaged_ = false;
-    std::string currentEngineId_;
+    std::string currentEngineId_; // control thread only: the id of the live engine
+    std::atomic<Staged*> staged_{nullptr};  // control -> audio
+    std::atomic<Staged*> applied_{nullptr}; // audio -> control
+    // snapshot read handshake
+    SnapshotSlot slot_;
+    std::atomic<std::uint32_t> snapRequested_{0};
+    std::atomic<std::uint32_t> snapServed_{0};
+    std::uint32_t snapWaitingFor_ = 0; // control thread: request id being waited on, 0 = none
+    std::atomic<std::uint32_t> snapshotsTruncated_{0};
 };
 
 } // namespace zero::link

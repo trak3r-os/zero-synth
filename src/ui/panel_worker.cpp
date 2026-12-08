@@ -75,6 +75,7 @@ void PanelWorker::run() {
     idle_.activity(nowMs());
     while (running_) {
         const std::uint64_t now = nowMs();
+        if (model_.applyPostedEngine()) dirty_ = true; // the host swapped the live engine
         PanelAction a;
         bool got = false;
         while (input_.pollAction(a)) {
