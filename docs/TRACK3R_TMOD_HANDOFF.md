@@ -37,13 +37,23 @@ preset.
   entry for the full versioned patch.
   [SDK header](../../track3r-os/module/sdk/o3module.h),
   [project format](../../track3r-os/docs/formats/o3-project.md#the-project-level-state-os-004d-midi-usbs-mixr-perf-appm).
-- The checked TRACK3R-OS source at `1fedd479` declares module ABI 1.13.
-  The published `O3M_CAP_MIDI_OUT` bit is reserved for OS-APPMIDI. The
-  loader refuses an app requesting it. The current app MIDI-in ring
-  delivers channel messages and counts discarded SysEx. The planned
-  send and SysEx receive APIs have yet to be implemented.
-  [App MIDI plan](../../track3r-os/docs/adr/0014-app-host-api-v2.md),
-  [capability validation](../../track3r-os/module/src/image.cpp).
+- The TRACK3R-OS release source at `1fedd479` (v1.4.1, branches `dev` and
+  `main`) declares module ABI 1.13: no app MIDI send and no SysEx receive.
+- **Update 2026-12-08.** Branch `feat/OS-APPMIDI-C1` (tag `v1.4.2-b1`, commit
+  `0f2b722e`, not merged into `dev`/`main` when checked) implements the
+  Tracker-side capability this handoff asks for: **ABI 1.14**
+  (`O3M_CAP_MIDI_OUT`: `io.midi_send` with per-call 512 B / per-frame 256 B /
+  4,096 B per second limits, whole-message validation, sequencer traffic
+  first; `io.sysex_read` / `io.sysex_lost`, 4 KiB capture in chunks of at
+  most 256 B) and **ABI 1.15** (`O3M_CAP_PROJECT_BLOB`: `io.blob_read` /
+  `io.blob_write`, 12 blobs of 4,096 B per song in the new `MBLB` chunk, kept
+  when the module is missing). Its commit message reports the TRACK3R-OS host
+  tests passing and says the hardware checks (USB loopback on the unit, note
+  timing under an app flood) are still owed. I read the commits and their
+  spec (`docs/specs/OS-APPMIDI-C1.md` in that repository); I did not build or
+  run that firmware.
+  [Spec](../../track3r-os/docs/specs/OS-APPMIDI-C1.md),
+  [header](../../track3r-os/module/sdk/o3module.h).
 - ZERO-OS has a bounded MIDI parser and a sequencer input. The daemon
   does not implement the [TRACK3R LINK protocol](TRACK3R_LINK_PROTOCOL.md),
   send replies or replace the active patch in response to a snapshot.
@@ -52,7 +62,9 @@ preset.
 
 ## Implement in this order
 
-1. **Agree on the Tracker host capability.** Implement the needed slice
+1. **Tracker host capability — now available in TRACK3R-OS `v1.4.2-b1`
+   (ABI 1.14 + 1.15, see the update above).** What this step asked for:
+   implement the needed slice
    of OS-APPMIDI in TRACK3R-OS and expose it with the next available ABI
    minor. Give the app bounded send and SysEx receive through the OS's
    MIDI path. Keep application traffic below sequencer traffic. Validate

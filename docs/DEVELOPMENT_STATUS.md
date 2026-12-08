@@ -21,6 +21,23 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
 | dwc2 runtime role switch (ID pin, no reboot) | **cannot be shown — hardware-pending; automatic mode NOT implemented** | repo ships no config.txt overlays; dev host has no `/sys/class/usb_role` or dwc2 (`zero-usb-diag`: `otg_role unknown`, `dwc2_dr_mode unknown`). Explicit profile + reboot remains the only mode |
 | ARMv6 hard-float rebuild of the new code | **not run — hardware-pending** | new code is plain C++17 (std::filesystem, no NEON/ARMv7+); must be re-verified with the ARMv6 toolchain (`readelf -A`) on the Pi |
 
+## 2026-12-08 (evening) — TRACK3R-OS review, full-tree verification
+
+- **TRACK3R-OS changes reviewed** (`~/Code/track3r-os`, read-only). `dev`/`main`
+  are still at v1.4.1 (`1fedd479`). Branch `feat/OS-APPMIDI-C1` (tag
+  `v1.4.2-b1`, 4 commits on 2026-12-08, last `0f2b722e`) implements ABI 1.14
+  (app MIDI send + SysEx receive) and ABI 1.15 (per-module project blob), the
+  prerequisite listed in [TRACK3R_TMOD_HANDOFF.md](TRACK3R_TMOD_HANDOFF.md).
+  Read from commit messages and the spec; the firmware was not built or run
+  here, and its own hardware checks are listed there as owed.
+  **Still true:** `zero-link.tmod` is not written and the installed service
+  keeps live LINK off.
+- **Verification of the full working tree (commit `397265f`).** Release build:
+  31/31 ctest suites, 237/237 cases (x86_64). Debug build with
+  `-fsanitize=address,undefined`: 31/31 suites, 237/237 cases, no reports. The Pi Zero runs the commit
+  `580b414` panel daemon (`zero-os.service` active, `armv6l`); the standalone
+  profile code of `397265f` was not built or run on the board.
+
 ## 2026-12-08 (later) — encoder fix, menu navigation, Settings screen
 
 - **Cause analysis.** The knob produces valid quadrature on the Pi: 57 kernel

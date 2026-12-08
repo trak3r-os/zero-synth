@@ -1,23 +1,62 @@
-# User manual (MVP)
+# User manual
+
+ZERO-OS boots straight into the instrument. Notes and controllers come in over
+MIDI, the sound goes out over ALSA, and the OLED with its encoder is the whole
+local interface.
+
+## The panel
+
+One rotary encoder with a push key and a 128×64 OLED.
+
+| Gesture | What it does |
+| --- | --- |
+| **Turn** | Move the highlight / next-previous item. While a value is being edited: change the value (clockwise = up). |
+| **Push** | Select / enter / confirm. |
+| **Hold** (600 ms) | Back; while editing: cancel and restore the old value. |
+
+**Home** shows the engine, preset, voices, output meter, MIDI lamp and the
+audio status chip. The selector along the bottom (`< ENGINE >`) lists
+`ENGINE`, `PRESET`, `MACROS`, `PERF` and `SETTINGS`: turn to highlight, push to enter.
+
+- **Engine** — all registered engines; push to switch.
+- **Preset** — the factory presets of the active engine; push to load.
+- **Macros** — the four macros (CC 21–24) with real names and values; push to edit, turn to change, push to confirm.
+- **Perf** — voices, render load, peak, xruns, late blocks, clips; a second page has rate, period and a confirmed counter reset.
+- **Settings** — brightness, auto-dim, dim level, sleep, flip, encoder direction (below).
+
+### Settings
+
+| Row | Values | Notes |
+| --- | --- | --- |
+| `BRIGHTNESS` | 10–100 % | Applied live while you turn. |
+| `AUTO DIM` | off, 1, 2, 5, 10, 15, 30 min | After this idle time the picture drops to the dim level. |
+| `DIM LEVEL` | 5–50 % | Brightness while dimmed. |
+| `SLEEP` | off, 5, 10, 30, 60, 120 min | Drops to the minimum brightness. The panel is never switched off. |
+| `FLIP` | on / off | Rotates the picture 180°. One push toggles it. |
+| `ENCODER` | normal / reverse | Swaps the rotation direction. One push toggles it. |
+
+Push confirms and saves a value, hold cancels it. Any input restores the full
+brightness. Defaults: 80 %, dim after 2 min, sleep after 10 min. Settings are
+kept in `/var/lib/zero-os/panel.conf`.
+
+## MIDI
+
+Notes, velocity, pitch bend and sustain play the active engine. CC 21–24 are the
+four macros of whichever engine is loaded; CC 7 is volume. Full map:
+[MIDI_IMPLEMENTATION.md](MIDI_IMPLEMENTATION.md), [MACROS_AND_CONTROLS.md](MACROS_AND_CONTROLS.md).
 
 ## Host tools
 
 ```bash
-zero-render-demo out.wav 4 sine   # render demo
-zero-usb-diag [--json]            # diagnostics
+zero-render-demo out.wav 4 sine        # render a demo phrase
+zero-render-preset --engine chorus_poly --preset presets/chorus_poly/polar_keys.json --out out.wav
+zero-panel-sim --engine chorus_poly    # the panel in a terminal (w/s/a/d, Enter, Backspace)
+zero-oled-shot --out /tmp/shots        # PNG of every panel screen
+zero-usb-diag [--json]                 # USB / ALSA diagnostics
 ```
 
-## On the device (once Phase 3 lands)
+## Service
 
-- **Turn encoder**: navigate menus / change value
-- **Short press**: select / confirm
-- **Long press**: back
-- **Double press**: quick macro/preset page
-
-Main screens: HOME, ENGINE, PRESET, MACROS, OSCILLATOR, FILTER, ENVELOPE,
-MODULATION, EFFECTS, MIDI, SYSTEM — all generated from engine parameter
-descriptors.
-
-## MIDI CC map
-
-See `docs/MIDI_IMPLEMENTATION.md`.
+`systemctl status zero-os`, `journalctl -u zero-os`. Engine and PCM device come
+from `/etc/zero-os/zero-os.env`; the USB role from `/etc/zero-os/zero-os.conf`
+(`scripts/set-profile.sh`). See [INSTALLATION.md](INSTALLATION.md).

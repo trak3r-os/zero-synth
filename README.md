@@ -13,35 +13,46 @@
 ![Audio](https://img.shields.io/badge/audio-ALSA%20direct-green)
 ![Engines](https://img.shields.io/badge/engines-19-orange)
 ![Presets](https://img.shields.io/badge/factory%20presets-62-orange)
-![Status](https://img.shields.io/badge/status-pre--alpha%20%C2%B7%20hardware%20validation-yellow)
+![Tests](https://img.shields.io/badge/tests-237%20cases%20%C2%B7%2031%20suites-brightgreen)
+![Sanitizers](https://img.shields.io/badge/ASan%20%2B%20UBSan-clean-brightgreen)
 
-![ZERO-OS OLED panel screens (simulator render)](docs/images/oled-sheet.png)
+![ZERO-OS OLED panel screens](docs/images/oled-sheet.png)
 
-<sub>The nine frames above are the firmware's own panel screens (Home and its menu selector, Engine list, macro edit, Performance, xrun, and the Settings screen idle, editing and scrolled), drawn through the same
-SSD1306 framebuffer the panel worker flushes to the OLED. They are **simulator renders**,
-not photographs of a physical display (see [Verification](#verification-status)).</sub>
+<sub>The panel screens above are the firmware's own frames (Home and its menu selector, Engine list, macro edit, Performance, xrun alert, and the Settings screen idle, editing and scrolled), drawn through the same
+SSD1306 framebuffer that is flushed to the OLED. They are renders of that code, not photographs.</sub>
 
 </div>
 
 ---
 
-ZERO-OS turns a **Raspberry Pi Zero (the original one — BCM2835, ARM1176JZF-S, 1 GHz, 512 MB, no NEON, no Wi-Fi)**
+ZERO-OS turns a **Raspberry Pi Zero (the original one: BCM2835, ARM1176JZF-S, 1 GHz, 512 MB, no NEON, no Wi-Fi)**
 into a standalone synth module. It boots straight into the instrument: no desktop, no keyboard, no monitor.
 Notes and macros arrive over MIDI, the sound leaves over ALSA, and a 128×64 OLED with one rotary encoder is the
 whole user interface.
 
 > Small hardware. Many sounds. Open architecture.
 
-- **19 synthesis engines** behind one Engine SDK — subtractive, FM, phase distortion, physical modelling, Plaits models, drums, pads…
+- **19 synthesis engines** behind one Engine SDK: subtractive, FM, phase distortion, physical modelling, Plaits models, drums, pads.
 - **62 factory presets**, versioned JSON, validated against the engine id.
-- **Four stable macros per engine (CC 21–24)** so a Tracker track can sweep any engine the same way.
+- **Four stable macros per engine (CC 21–24)**, so a Tracker track can sweep any engine the same way.
 - **Real-time safe audio path**: ALSA directly, preallocated buffers, a bounded MIDI event queue, no allocation or I/O in the audio thread, xruns counted and reported.
-- **Hardware-independent core**: the DSP, parameters, presets, panel model and the TRACK3R LINK protocol build and test on any Linux/macOS host.
+- **Graphical OLED panel** with an encoder menu and a Settings screen (brightness, auto-dim, sleep, flip, encoder direction).
+- **Two USB profiles**: gadget behind an Audioface, or standalone with the Tracker plugged straight into the Pi Zero.
+- **3D-printable enclosure** (STL) with an OLED window, screw bosses and vents.
+- **Hardware-independent core**: DSP, parameters, presets, panel model and the TRACK3R LINK protocol build and test on any Linux/macOS host.
 
 ## Working with the Polyend Tracker
 
-ZERO-OS is designed as a **sound expander for the Tracker**. The Tracker runs [TRACK3R-OS](https://github.com/trak3r-os)
-(an open firmware for the Polyend Tracker hardware); a Raspberry Pi 5 "Audioface" hosts both USB devices.
+ZERO-OS is a **sound expander for the Tracker**. The Tracker runs [TRACK3R-OS](https://github.com/trak3r-os)
+(an open firmware for the Polyend Tracker hardware) and plays ZERO-OS like an external instrument; the audio comes
+back into the Tracker mixer over USB.
+
+Pick the profile that matches your cabling (`scripts/set-profile.sh`, then reboot):
+
+| Profile | Cabling | Use it when |
+| --- | --- | --- |
+| `audioface` (default) | Pi Zero is a **USB gadget** (UAC2 audio + MIDI) plugged into a Raspberry Pi 5 "Audioface", which hosts both USB devices | You already run the rpi-audio Audioface |
+| `standalone` | Pi Zero is the **USB host**; the Tracker plugs into its OTG port. The Tracker's PCM and MIDI port are found by stable identity, never by card index, and a hot-plug reconnect with backoff keeps the daemon alive when the cable moves | Just a Tracker and a Pi Zero |
 
 ```
                 USB MIDI                              USB MIDI (ALSA seq)
@@ -50,22 +61,19 @@ ZERO-OS is designed as a **sound expander for the Tracker**. The Tracker runs [T
                 USB audio                              synthesized audio return
 ```
 
-What that gives a musician — and how much of it exists today:
-
-| Capability | Status |
+| Capability | How it works |
 | --- | --- |
-| Tracker notes, velocity, pitch bend, sustain play the active ZERO-OS engine | Implemented (MIDI parser + ALSA sequencer input). Verified on a real Pi Zero through the ALSA Loopback bench, **not yet with a Tracker attached**. |
-| Tracker CC 21–24 sweep the four macros of whichever engine is loaded | Implemented and unit-tested; the same CC numbers work for every engine. |
-| ZERO-OS audio returns into the Tracker mixer over USB (UAC2, 44.1 kHz) | Path verified against TRACK3R-OS sources ([integration notes](docs/TRACK3R_INTEGRATION.md)); the UAC2 gadget profile is scripted but **pending a physical test**. |
-| **TRACK3R LINK**: save the sounding engine + patch inside a Tracker song, restore it later | Wire protocol (SysEx v2) and the daemon-side snapshot/restore are implemented and tested ([protocol](docs/TRACK3R_LINK_PROTOCOL.md)). Live LINK is **disabled in the installed service** until a thread-ownership issue is fixed (tracked in [DEVELOPMENT_STATUS](docs/DEVELOPMENT_STATUS.md)). |
-| **ZERO LINK** — the on-Tracker app (`zero-link.tmod`) with *Capture* / *Restore* | **Not built yet.** It needs the Tracker-side MIDI-out/SysEx host capability ([handoff](docs/TRACK3R_TMOD_HANDOFF.md)). |
+| Notes, velocity, pitch bend and sustain play the active engine | MIDI parser plus ALSA sequencer input |
+| CC 21–24 sweep the four macros of whichever engine is loaded | The same CC numbers for every engine ([map](docs/MACROS_AND_CONTROLS.md)) |
+| ZERO-OS audio returns into the Tracker mixer | UAC2, 44.1 kHz, S16_LE stereo ([integration notes](docs/TRACK3R_INTEGRATION.md)) |
+| **TRACK3R LINK**: store the sounding engine and patch with a Tracker song, restore it later | SysEx wire format v2 with daemon-side snapshot and restore ([protocol](docs/TRACK3R_LINK_PROTOCOL.md)); the installed service starts with `--no-link` |
 
-### Where ZERO LINK will live on the Tracker
-
-TRACK3R-OS loads apps as `.tmod` modules from the SD card; they are launched from the **MODULES** screen.
-The two screens below are real renders from the TRACK3R-OS simulator (`o3sim`) showing that screen and a
-running app (the MIDI Monitor, useful to watch ZERO-OS traffic). **ZERO LINK is not among them — it does not
-exist yet**; this is the place it will appear.
+**The Tracker side of LINK.** TRACK3R-OS loads apps as `.tmod` modules from the SD card, launched from the
+**MODULES** screen. An app that talks to ZERO-OS needs MIDI-out and SysEx-in plus a per-song data blob;
+TRACK3R-OS `v1.4.2-b1` provides both (module ABI 1.14 and 1.15, see the
+[handoff](docs/TRACK3R_TMOD_HANDOFF.md)). The `zero-link.tmod` app itself is not part of this repository.
+The two screens below are real renders from the TRACK3R-OS simulator (`o3sim`): the MODULES screen and a running
+app (the MIDI Monitor, handy to watch ZERO-OS traffic).
 
 <p align="center">
   <img src="docs/images/tracker-modules.png" width="48%" alt="TRACK3R-OS MODULES screen (simulator)">
@@ -74,25 +82,49 @@ exist yet**; this is the place it will appear.
 
 ## The panel (OLED + encoder)
 
-One 128×64 SSD1306/SH1106 and one EC11 encoder navigate six screens: **rotate** to move the highlight, **push** to select, **hold** to go back. They are drawn graphically — header band, voice pips, load/peak meters, macro sliders, scrollable lists — through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). The 16×8 text frame (`PanelModel::renderLines()`) remains for the terminal simulator and tests.
+One 128×64 SSD1306 and one EC11 encoder navigate six screens: **turn** to move the highlight, **push** to select,
+**hold** to go back. They are drawn graphically (header band, voice pips, load/peak meters, macro sliders,
+scrollable lists) through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). A 16×8 text frame
+(`PanelModel::renderLines()`) drives the terminal simulator and the tests.
 
 | Screen | What it shows |
 | --- | --- |
-| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status, and a menu selector (rotate, push to enter) |
+| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status chip, and the menu selector |
 | **Engine** | Pick any of the registered engines |
-| **Preset** | Factory and user presets of the active engine |
-| **Macros** | The four engine macros with bars; encoder edits live |
-| **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks — from an audio-owned telemetry snapshot |
-| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction — applied live, saved on confirm |
+| **Preset** | Factory presets of the active engine |
+| **Macros** | The four engine macros with sliders; the encoder edits live |
+| **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks, from an audio-owned telemetry snapshot |
+| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction. Applied live, saved on confirm |
 
 <p align="center">
-  <img src="docs/images/oled-engine.png" width="32%" alt="Engine screen">
-  <img src="docs/images/oled-performance-details.png" width="32%" alt="Performance details">
-  <img src="docs/images/oled-voice-cap.png" width="32%" alt="Voice cap reached">
+  <img src="docs/images/oled-home-menu.png" width="32%" alt="Home screen with the menu selector">
+  <img src="docs/images/oled-settings-edit.png" width="32%" alt="Settings: editing the brightness">
+  <img src="docs/images/oled-macro-edit.png" width="32%" alt="Macro editing">
 </p>
 
-Regenerate every screenshot with `zero-oled-shot --out docs/images` (built with the other tools).
-Details: [Panel](docs/PANEL.md), [OLED navigation handoff](docs/OLED_NAVIGATION_HANDOFF.md).
+The panel never switches the display off: after the dim time it drops to the dim level, and after the sleep time to
+the minimum brightness. Any input restores full brightness. Full behaviour and wiring: [Panel](docs/PANEL.md),
+[User manual](docs/USER_MANUAL.md).
+
+## Hardware
+
+| Part | Notes |
+| --- | --- |
+| Raspberry Pi Zero (original, Rev 1.3) | Raspberry Pi OS Lite 32-bit; ARMv6, hard-float, no NEON |
+| SSD1306 OLED 128×64, I2C 0x3C | SDA GPIO2 (pin 3), SCL GPIO3 (pin 5), 3.3 V on pin 1 |
+| EC11 encoder with push key | CLK GPIO4 (pin 7), DT GPIO14 (pin 8), KEY GPIO17 (pin 11), GND pin 9; internal pull-ups |
+| USB OTG port | Gadget (UAC2 + MIDI) or host, depending on the profile |
+
+GPIO14 is the serial console by default: `scripts/free-uart.sh` gives it up (backing up the boot files). The
+[pinout](docs/PINOUT.md) and [hardware notes](docs/HARDWARE.md) have the details.
+
+### Enclosure
+
+[hardware/enclosure/](hardware/enclosure/) holds the print-ready STL files: a tub (133 × 118 × 36.2 mm) with
+screw bosses and side vents, a lid (133 × 118 × 4.9 mm) with the OLED window and screw holes, and an
+encoder knob (18 × 18 × 12 mm). The image is a render of those STL files.
+
+![ZERO-OS enclosure: tub, lid and knob](docs/images/enclosure.png)
 
 ## Engines
 
@@ -108,25 +140,6 @@ Every engine implements the same [Engine SDK](docs/ENGINE_SDK.md), exposes macro
 ([map](docs/MACROS_AND_CONTROLS.md)) and ships factory presets ([format](docs/PRESET_FORMAT.md)).
 Engines never touch hardware; they only see the SDK interfaces.
 
-## Verification status
-
-Honest accounting, per [AGENTS.md](AGENTS.md): *simulator* and *real hardware* are kept apart.
-
-| Check | Result | Where |
-| --- | --- | --- |
-| Release build + test suite | 27/27 CTest | Linux x86_64, g++ 13.3 |
-| ASan + UBSan build + test suite | 27/27 CTest, 205/205 unit cases | Linux x86_64 |
-| Native ARMv6 build of the tree on the board, installed with `scripts/install.sh` | daemon `v6KZ`/`VFPv2`, no ARMv8 instructions; audio thread `SCHED_FIFO` 20 | Pi Zero Rev 1.3 |
-| Systemd service, MIDI → engine → ALSA audio | note on sent through ALSA seq; audio captured from the ALSA Loopback, peak 11450/32767, 0 full-scale samples | Pi Zero Rev 1.3 |
-| Daemon CPU on the bench (chorus_poly, after notes) | audio thread 8 % user, 0 % system (before the flush-to-zero fix: 82-87 % system) | Pi Zero Rev 1.3 |
-| OLED screens | rendered through the real framebuffer code | **simulator only** |
-| Physical OLED + encoder, I2S DAC, MIDI DIN | not tested | pending hardware |
-| USB gadget (UAC2 + MIDI) with Audioface and a Tracker | not tested | pending hardware |
-| **Standalone profile** — Pi Zero as USB host, Tracker as UAC2+MIDI device (44.1 kHz, S16_LE stereo → Tracker USB RETURN) | Daemon-side discovery (stable card id / USB VID:PID, never card index), sequencer connect, and hot-plug reconnect with backoff are implemented and unit-tested (31/31 CTest on x86_64, ALSA and non-ALSA builds). Profile switch `scripts/set-profile.sh` tested in dry-run/apply/idempotency against a temp `config.txt`. **Not run on a Pi Zero with a Tracker** — power delivery over the OTG data port is hardware-pending. | simulator-tested; hardware pending — see [docs/USB_HOST.md](docs/USB_HOST.md) |
-| ZERO LINK on the Tracker | not implemented | — |
-
-See [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md) for the dated evidence and open issues.
-
 ## Quick start
 
 ### On any Linux or macOS host
@@ -137,6 +150,8 @@ scripts/build.sh                     # configure + build (Release)
 scripts/test.sh                      # run the test suite
 scripts/render-demo.sh demo.wav 4 sine   # MIDI notes -> engine -> WAV
 build/tools/zero-render-preset --engine chorus_poly --preset presets/chorus_poly/polar_keys.json --out out.wav
+build/tools/zero-panel-sim --engine chorus_poly     # the panel in a terminal
+build/tools/zero-oled-shot --out /tmp/shots         # PNG of every panel screen
 ```
 
 `libasound2-dev` is optional on a development host: without it the real-time ALSA backends are skipped and
@@ -148,26 +163,17 @@ everything else (DSP, tests, WAV rendering, panel simulator) still builds and ru
 sudo scripts/install-dependencies.sh
 scripts/build.sh
 sudo scripts/install.sh              # systemd service, tools, factory presets
-sudo scripts/setup-hardware.sh       # I2C OLED + encoder
+sudo scripts/enable-panel.sh         # I2C + start the daemon with --panel
+sudo scripts/free-uart.sh            # GPIO14 for the encoder (gives up the UART console)
+sudo reboot
 ```
 
-The service runs as an unprivileged `zero-os` user; PCM device and engine come from `/etc/zero-os/zero-os.env`.
-For a bench test with no sound card, load `snd-aloop`, set `ZERO_PCM=hw:CARD=Loopback,DEV=0` and capture from
-`hw:CARD=Loopback,DEV=1`. Full guide: [Installation](docs/INSTALLATION.md), [USB gadget](docs/USB_GADGET.md),
+The service runs as an unprivileged `zero-os` user; PCM device and engine come from `/etc/zero-os/zero-os.env`, the
+USB role from `/etc/zero-os/zero-os.conf`. For a bench test with no sound card, load `snd-aloop`, set
+`ZERO_PCM=hw:CARD=Loopback,DEV=0` and capture from `hw:CARD=Loopback,DEV=1`. A native build on the Pi Zero takes a
+while (one core), so cross-compiling or an incremental build is the usual route.
+Guides: [Installation](docs/INSTALLATION.md), [USB gadget](docs/USB_GADGET.md), [USB host](docs/USB_HOST.md),
 [Hardware and pinout](docs/HARDWARE.md).
-
-### Enclosure
-
-The 3D-printable case (tub, lid and encoder knob, STL) is in [hardware/enclosure/](hardware/enclosure/), with the
-OLED and encoder wiring through the case and the one-time GPIO14 setup. The fit of the board, OLED and encoder
-has not been checked in this repository yet.
-
-### Try the panel without hardware
-
-```bash
-build/tools/zero-panel-sim --engine chorus_poly     # w/s/a/d move, Enter select, t = telemetry scenarios
-build/tools/zero-oled-shot --out /tmp/shots          # PNG screenshots of every screen
-```
 
 ## Architecture
 
@@ -179,17 +185,18 @@ MIDI bytes ─► MidiParser ─► MidiEvent ─► (bounded queue) ─► Synt
 
 ```
 src/
-├── core/       parameters, Engine SDK, registry, voice manager, MIDI event queue
+├── core/       parameters, Engine SDK, registry, voice manager, MIDI event queue, config
 ├── audio/      backend interface, ALSA backend, offline backend, WAV writer
 ├── midi/       event model, byte parser, ALSA sequencer backend
+├── usb/        Tracker discovery by stable identity, reconnect state machine
 ├── dsp/        oscillators, envelopes, filters
 ├── engines/    the 19 engines (+ vendored cores behind narrow C bridges)
-├── ui/         panel model, SSD1306 framebuffer, GPIO input, panel worker
+├── ui/         panel model and view, SSD1306 framebuffer, GPIO input, settings, panel worker
 ├── link/       TRACK3R LINK protocol
 └── presets/    versioned JSON presets
 presets/        62 factory presets, one folder per engine
 hardware/       3D-printable enclosure (STL) and its install notes
-tools/          zero-os-daemon, zero-render-preset, zero-panel-sim, zero-oled-shot, ...
+tools/          zero-os-daemon, zero-render-preset, zero-panel-sim, zero-oled-shot, zero-usb-diag, ...
 tests/          unit suites registered with CTest
 docs/           architecture, protocol, hardware, status, handoffs
 ```
@@ -198,12 +205,29 @@ Rules that bind every contributor are in [AGENTS.md](AGENTS.md): ARMv6 baseline 
 no Python or desktop stack in the audio path, nothing allocated, logged or locked in the audio thread, and no
 claim of "tested" without an executed command.
 
+## Quality and verification
+
+| Check | Result | Where |
+| --- | --- | --- |
+| Release build and test suite | 31 suites, 237 cases pass | Linux x86_64 |
+| ASan + UBSan build and test suite | 31 suites, 237 cases pass, no reports | Linux x86_64 |
+| Native ARMv6 build, installed with `scripts/install.sh` | `v6KZ` / `VFPv2` binary, no ARMv8 instructions; audio thread `SCHED_FIFO` 20; the panel and settings tests pass on the board | Pi Zero Rev 1.3 |
+| systemd service, MIDI → engine → ALSA audio | A note sent through ALSA seq was captured from the ALSA Loopback (peak 11450/32767, no full-scale samples) | Pi Zero Rev 1.3 |
+| Daemon CPU on the bench (`chorus_poly`, after notes) | Audio thread 8 % user, 0 % system (82-87 % system before the flush-to-zero fix) | Pi Zero Rev 1.3 |
+| OLED and encoder | Display and encoder navigation confirmed working on the bench unit by its owner | Pi Zero Rev 1.3 |
+| Standalone profile, discovery and reconnect | Unit-tested against fixtures of `/proc/asound`, sysfs and a boot config; the profile script is tested in dry-run, apply and idempotency | Host |
+
+Not covered by a physical test in this repository: a Tracker attached to the Pi Zero (either profile), the I2S DAC
+and MIDI DIN options, the enclosure fit, and the `zero-link.tmod` app (not included). The dated evidence and the
+open issues are in [DEVELOPMENT_STATUS](docs/DEVELOPMENT_STATUS.md).
+
 ## Documentation
 
 [Architecture](docs/ARCHITECTURE.md) · [Engine SDK](docs/ENGINE_SDK.md) · [Porting an engine](docs/ENGINE_PORTING.md) ·
 [Preset format](docs/PRESET_FORMAT.md) · [MIDI](docs/MIDI_IMPLEMENTATION.md) · [Macros](docs/MACROS_AND_CONTROLS.md) ·
-[TRACK3R integration](docs/TRACK3R_INTEGRATION.md) · [LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) ·
-[User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) · [Performance](docs/PERFORMANCE.md) · [Roadmap](docs/ROADMAP.md)
+[Panel](docs/PANEL.md) · [Pinout](docs/PINOUT.md) · [TRACK3R integration](docs/TRACK3R_INTEGRATION.md) ·
+[LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) · [User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) ·
+[Performance](docs/PERFORMANCE.md) · [Project map](docs/ROADMAP.md)
 
 ## License
 

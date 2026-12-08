@@ -1,6 +1,12 @@
 # TRACK3R-OS integration — verified capabilities
 
 Source inspected: `trak3r-os/track3r-os` (dev checkout, v1.4.1 era, commit `1fedd479`).
+
+> **Update 2026-12-08.** TRACK3R-OS branch `feat/OS-APPMIDI-C1` (tag `v1.4.2-b1`, commit
+> `0f2b722e`, unmerged when checked) adds app MIDI out / SysEx in (module ABI 1.14) and a per-module
+> project blob (ABI 1.15). That is the Tracker-side capability the ZERO LINK app needs; details and
+> caveats in [TRACK3R_TMOD_HANDOFF.md](TRACK3R_TMOD_HANDOFF.md). The rest of this page describes the
+> `1fedd479` source.
 Every claim below is backed by a file in that repository; nothing is assumed
 from documentation alone.
 
