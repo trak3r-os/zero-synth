@@ -87,6 +87,7 @@ private:
     std::vector<Voice> dspVoices_;
     std::vector<float> blockBuffer_;
     std::vector<float> acc_;
+    std::size_t accFill_ = 0; // samples of acc_ already delivered
     std::vector<float> tmpOut_, tmpAux_;
     int model_ = 0;
     float masterVolume_ = 0.8f;

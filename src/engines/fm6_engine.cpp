@@ -79,6 +79,7 @@ bool Fm6Engine::initialize(double sampleRate, unsigned int maxBlockSize) {
     if (sampleRate != 44100.0) return false; // vendored tables are 44.1 kHz only
     sampleRate_ = sampleRate;
     voices_.setMaxVoices(FM6_NVOICE);
+    if (inst_) fm6_destroy(inst_); // initialize() may be called again (rate/block change)
     inst_ = fm6_create();
     if (!inst_) return false;
     intBuf_.assign(maxBlockSize, 0);

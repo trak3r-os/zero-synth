@@ -1,5 +1,7 @@
 #include "core/parameter.h"
 #include "test_framework.h"
+#include <cmath>
+#include <limits>
 
 using namespace zero;
 
@@ -42,4 +44,21 @@ ZERO_TEST(Parameters, ResetAll) {
     ps.resetAll();
     ZERO_CHECK_NEAR(ps.getReal(1), 2.0f, 1e-4f);
     ZERO_CHECK_NEAR(ps.getReal(2), 8.0f, 1e-4f);
+}
+
+ZERO_TEST(Parameters, NanIsIgnoredAndInfiniteIsClamped) {
+    // std::clamp passes NaN through; a NaN reaching an engine smoother or filter
+    // coefficient poisons it until the next reset. NaN must keep the old value.
+    ParameterSet ps;
+    ps.define({1, "X", ParameterType::Continuous, 0.0f, 10.0f, 5.0f, ""});
+    ps.setNormalized(1, 0.25f);
+    ps.setNormalized(1, std::numeric_limits<float>::quiet_NaN());
+    ZERO_CHECK_NEAR(ps.getNormalized(1), 0.25f, 1e-6f);
+    ps.setNormalized(1, std::numeric_limits<float>::infinity());
+    ZERO_CHECK_NEAR(ps.getNormalized(1), 1.0f, 1e-6f);
+    ps.setNormalized(1, -std::numeric_limits<float>::infinity());
+    ZERO_CHECK_NEAR(ps.getNormalized(1), 0.0f, 1e-6f);
+    ps.setReal(1, std::numeric_limits<float>::quiet_NaN());
+    ZERO_CHECK(std::isfinite(ps.getReal(1)));
+    ZERO_CHECK(std::isfinite(mapNormalizedToReal(*ps.descriptor(1), std::numeric_limits<float>::quiet_NaN())));
 }

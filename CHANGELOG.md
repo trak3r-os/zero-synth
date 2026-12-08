@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — engine hardening from a per-engine stress sweep, 2026-12-08
+
+New `EngineStress` suite (every engine, every factory preset), built under ASan+UBSan, and the
+`zero-engine-check` tool. Fixed what they found:
+
+- **Plaits**: heap overflow when the host block (or `maxBlockSize`) was smaller than the 12-sample
+  quantum, and samples dropped at every `process()` call whose size was not a multiple of 12
+  (the partial quantum is now kept between calls).
+- **ladder_mono**: output went NaN at high cutoff + high resonance (linear feedback loop unstable);
+  feedback is now saturated, so the ladder is bounded.
+- **ParameterSet**: a NaN parameter value stuck in the engine (`std::clamp` passes NaN) and poisoned
+  smoothers/filters until reset; NaN is now ignored, infinities clamp.
+- **westcoast**: released voice slots were never freed (voice count stuck at 1, full DSP running
+  forever after the first note).
+- **physical**: a voice never reaped (fixed-point rounding-noise floor above the -84 dBFS reaper
+  threshold) kept the engine busy forever after one note; threshold raised to about -72 dBFS output.
+- **gfunk**: `activeVoiceCount()` reported 0 while the release tail was still audible.
+- **physical, fm6**: `initialize()` called twice leaked the previous DSP instance.
+- **chorus_poly**: DC offset (-0.11 / -0.05) on the default patch (5 % pulse at PWM 0), now removed
+  by subtracting the pulse mean. **digital** (wavetable model): wavefolder DC (0.10 on
+  `pad_espectral`), now blocked with a 10 Hz high-pass.
+- **chorus_poly, layered_pcm, padsynth**: survivors got a sudden gain step whenever another voice
+  ended (instant 0.9/count); gain now falls instantly but rises over ~200 ms (`core/voice_gain.h`).
+- **Felucca (vendored)**: two undefined behaviours found by UBSan: signed 32-bit overflow in
+  `mulq15` (NOISE pink/brown) and a negative shift in `pitch_inc` (TRIO). Both patched, documented
+  in THIRD_PARTY.md, generator updated to match.
+- Engines' `info()` sample-rate range now has to agree with what `initialize()` accepts (tested).
+- New bench tooling for recording the UAC2 USB audio on a computer: `scripts/uac2-bench.sh` (Pi side,
+  keeps USB Ethernet/SSH alive, auto-revert), `scripts/uac2-capture.sh` and `tools/uac2_compare.py`
+  (host side). Not yet run against the real gadget: it needs a root step on the Pi.
+
 ## Unreleased — live LINK made safe and enabled, 2026-12-08
 
 - The installed unit no longer passes `--no-link`. Fixed first: engine swap left the ALSA backend

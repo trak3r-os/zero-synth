@@ -17,6 +17,36 @@ the synth profile. USB Ethernet and the synth profile currently need the
 same controller, so the script reports an occupied controller without
 unbinding it. The direct USB SSH bench uses the USB Ethernet profile.
 
+## Bench: record the UAC2 audio on a computer while keeping SSH
+
+The Pi's USB-Ethernet link (`g_ether`) and the synth gadget share one controller, and
+the Pi Zero has no other management link. `scripts/uac2-bench.sh` swaps `g_ether` for
+one ConfigFS composite gadget carrying **ECM Ethernet + UAC2 + MIDI**, reusing the same
+MAC addresses and `usb0` IPv4 so the host's USB-Ethernet interface and the SSH session
+survive:
+
+```bash
+# on the Pi (needs root; runtime only, nothing in /boot or /etc is touched)
+sudo scripts/uac2-bench.sh up --revert-after 30   # dead-man timer restores g_ether
+scripts/uac2-bench.sh status
+# render something to play, e.g. the engine sweep:
+build/tools/zero-engine-check --presets presets --out ~/wavs
+
+# on the computer the Pi is plugged into
+scripts/uac2-capture.sh --pi USER@10.12.194.1 --pi-wavs /home/USER/wavs
+# -> per file: arecord on the "ZERO-OS Synth" card, aplay on the Pi into the gadget,
+#    tools/uac2_compare.py aligns and compares: EXACT / CLOSE / FAIL
+
+sudo scripts/uac2-bench.sh down                   # or wait for the timer / reboot
+```
+
+What this proves, and what it does not: it exercises the Pi's UAC2 *USB audio path*
+(gadget -> host sound card) with audio the engines rendered on the Pi. It does not run
+the daemon's ALSA backend into the gadget (the installed daemon plays to the PCM in
+`ZERO_PCM`), and it says nothing about macOS/Windows hosts. `down` restores `g_ether`
+with the saved MACs; if anything goes wrong, a reboot always returns the board to its
+normal `g_ether` state.
+
 ## Validation status
 
 - Linux: expected to work with `snd-usb-audio` + ALSA seq (standard classes).

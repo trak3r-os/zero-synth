@@ -147,6 +147,7 @@ void LayeredPcmEngine::buildTables() {
 }
 
 bool LayeredPcmEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
+    voiceGain_.setSampleRate(sampleRate);
     if (sampleRate < info_.minSampleRate || sampleRate > info_.maxSampleRate) return false;
     sampleRate_ = sampleRate;
     voices_.setMaxVoices(kMaxVoices);
@@ -176,6 +177,7 @@ bool LayeredPcmEngine::initialize(double sampleRate, unsigned int maxBlockSize) 
 
 void LayeredPcmEngine::reset() {
     voices_.allSoundOff();
+    voiceGain_.reset();
     for (auto& v : dspVoices_)
         for (Tone* t : {&v.a, &v.b}) {
             t->env.reset();
@@ -318,7 +320,7 @@ void LayeredPcmEngine::process(float* left, float* right, unsigned int frames) {
             const VoiceSlot& slot = voices_.slot(s);
             if (slot.active || slot.sustaining || slot.releasing) ++act;
         }
-        const float voiceGain = 0.9f / (act > 0 ? static_cast<float>(act) : 1.0f);
+        const float voiceGain = voiceGain_.next(act);
 
         for (unsigned int s = 0; s < kMaxVoices; ++s) {
             const VoiceSlot& slot = voices_.slot(s);

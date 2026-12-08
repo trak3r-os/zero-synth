@@ -1,5 +1,8 @@
+#include "core/voice_gain.h"
 #include "core/voice_manager.h"
 #include "test_framework.h"
+
+#include <algorithm>
 
 using namespace zero;
 
@@ -78,4 +81,28 @@ ZERO_TEST(VoiceManager, RetriggerSameNote) {
     ZERO_CHECK(a == b);
     ZERO_CHECK(vm.activeCount() == 1);
     ZERO_CHECK_NEAR(vm.slot(static_cast<unsigned>(a)).velocity, 1.0f, 1e-6f);
+}
+
+
+ZERO_TEST(VoiceManager, AdaptiveVoiceGainDropsInstantlyAndRisesSmoothly) {
+    zero::AdaptiveVoiceGain g;
+    g.setSampleRate(44100.0);
+    // Never above 0.9 / count: more voices => immediate drop (peak bound holds).
+    ZERO_CHECK_NEAR(g.next(1), 0.9f, 1e-6f);
+    ZERO_CHECK_NEAR(g.next(5), 0.9f / 5.0f, 1e-6f);
+    // Voices end (5 -> 1): gain must climb gradually, monotonically, never overshoot.
+    float prev = g.next(1), maxStep = 0.0f;
+    for (int i = 0; i < 44100; ++i) {
+        float v = g.next(1);
+        ZERO_CHECK(v >= prev - 1e-9f);
+        ZERO_CHECK(v <= 0.9f + 1e-6f);
+        maxStep = std::max(maxStep, v - prev);
+        prev = v;
+    }
+    ZERO_CHECK(maxStep < 1e-4f);              // no audible step (was 0.72 in one sample)
+    ZERO_CHECK_NEAR(prev, 0.9f, 1e-2f);        // ~5 time constants after 1 s
+    // reset() restores the single-voice gain.
+    g.next(6);
+    g.reset();
+    ZERO_CHECK_NEAR(g.next(1), 0.9f, 1e-6f);
 }

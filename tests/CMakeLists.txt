@@ -15,6 +15,7 @@ add_executable(zero_tests
   test_plaits.cpp
   test_drum.cpp
   test_synth_engines.cpp
+  test_engine_stress.cpp
   test_track3r_link.cpp
   test_zero_link_core.cpp
   test_tracker_discovery.cpp
@@ -54,6 +55,7 @@ add_test(NAME suite_physical COMMAND zero_tests --filter Physical)
 add_test(NAME suite_plaits COMMAND zero_tests --filter Plaits)
 add_test(NAME suite_drum COMMAND zero_tests --filter Drum)
 add_test(NAME suite_synthengines COMMAND zero_tests --filter SynthEngines)
+add_test(NAME suite_engine_stress COMMAND zero_tests --filter EngineStress)
 add_test(NAME suite_newengines COMMAND zero_tests --filter Engines)
 add_test(NAME suite_panel COMMAND zero_tests --filter Panel)
 add_test(NAME suite_panel_hw COMMAND zero_tests --filter PanelHw)

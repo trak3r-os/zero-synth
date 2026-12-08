@@ -50,7 +50,7 @@ public:
     }
     const EngineInfo& info() const override { return info_; }
     void process(float* left, float* right, unsigned int frames) override;
-    unsigned int activeVoiceCount() const override { return stackSize_ == 0 ? 0u : 1u; }
+    unsigned int activeVoiceCount() const override { return stackSize_ == 0 && !ampEnv_.active() ? 0u : 1u; }
 
 private:
     static constexpr unsigned int kMaxStack = 8;

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "core/voice_gain.h"
 #include "core/voice_manager.h"
 #include "dsp/envelope.h"
 #include "dsp/smoother.h"
@@ -77,6 +78,7 @@ private:
 
     EngineInfo info_;
     ParameterSet params_;
+    AdaptiveVoiceGain voiceGain_;
     VoiceManager voices_{kMaxVoices};
     std::array<Voice, kMaxVoices> dspVoices_{};
     std::array<std::array<float, kTableLen>, kTables> tables_{};

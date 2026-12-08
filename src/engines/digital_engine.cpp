@@ -102,6 +102,7 @@ void DigitalEngine::reset() {
     ampEnv_.reset();
     for (auto& f : formants_) f.reset();
     excFilter_.reset();
+    dcX_ = dcY_ = 0.0f;
     note_ = -1;
 }
 
@@ -249,6 +250,12 @@ void DigitalEngine::process(float* left, float* right, unsigned int frames) {
             s = wavetableSample(morph);
             // RESON macro drives the wavetable through the West Coast folder.
             s = softclip(wavefold(s, 1.0f + reson * 6.0f));
+            // y[n] = x[n] - x[n-1] + R*y[n-1], R from a ~10 Hz corner.
+            const float dcR = 1.0f - 2.0f * 3.14159265f * 10.0f / static_cast<float>(sampleRate_);
+            const float dcOut = s - dcX_ + dcR * dcY_;
+            dcX_ = s;
+            dcY_ = dcOut;
+            s = dcOut;
         } else {
             s = formantSample(exc, vowel, reson);
         }

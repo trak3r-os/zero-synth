@@ -1,5 +1,33 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-08 (late) — every-engine stress sweep: bugs found and fixed; host AND Pi Zero tested
+
+New `EngineStress` suite (15 cases, all 19 engines + 62 factory presets), a real ASan+UBSan build, and the
+`zero-engine-check` tool (see [TESTING.md](TESTING.md)). The sweep found and this session fixed the items in
+the CHANGELOG entry of the same date. Evidence, all run this session on the x86_64 dev host (g++ 13.3):
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Full suite, Release | **simulator-tested, pass** | `./build/tests/zero_tests` -> **271/271**; `ctest --test-dir build` -> 34/34 |
+| Full suite, ALSA-enabled build | **compile+test pass on host** | `./build-alsa/tests/zero_tests` -> 271/271 |
+| Full suite, ASan + UBSan (`-fsanitize=address,undefined`, no recover) | **pass, no reports** | fresh build dir (the existing `build-asan` had **no** sanitizer flags, only `-g`); `UBSAN_OPTIONS=print_stacktrace=1 zero_tests` -> 271/271, exit 0. Before the fixes this build reported: Plaits heap overflow, 2 UBs in vendored Felucca code, 2 leaked DSP instances |
+| `zero-engine-check --presets presets` (host, FTZ on) | **81/81 renders ok** | 19 default patches + 62 presets: finite, peak <= 1.0, non-silent, |DC| <= 0.02, decays after note-off, faster than real time |
+| **Pi Zero (ARMv6, native build on the board)**: engine test suites | **real hardware, pass** | `no3z@10.12.194.1` (`armv6l`, hostname `zerosynth`) over the USB-Ethernet link. Reduced native build (engines, presets, parameters, voice manager, DSP; no UI/LINK/MIDI/app code) from a Makefile generated from the CMake compile commands with `-march=armv6zk -mtune=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -O3`, g++ 14.2, 60 objects in 57 min (single core, niced, shared with the live service). `readelf -A`: `Tag_CPU_arch: v6KZ`, `Tag_FP_arch: VFPv2`, hard-float; 0 NEON instructions in `zero-engine-check`. `./tests/zero_tests` -> **173/173**, exit 0 (433 s incl. engine-check below). The panel/LINK/MIDI/app suites were **not** built or run on the board in this step |
+| **Pi Zero**: `zero-engine-check --presets` | **real hardware, 81/81 ok** | every engine and preset: finite, peak <= 1.0, non-silent, small DC, decays after note-off, faster than real time. Real-time factor of the 5-voice test phrase on the 1 GHz core (process CPU time, FTZ on, run under `nice 10` next to the live panel daemon, which uses ~18 % CPU): analog/phase/lofi/trio/noise/wheel 44-96x, digital/westcoast/fm6/gfunk 19-68x, ladder 17-18x, drum 14-15x, sine 14x, layered_pcm/padsynth 6-11x, chorus_poly 4-7.5x, fm 5.6-6.3x, physical 3.4-7.3x, **plaits 2.8-6.6x (slowest: `modal_bell` 2.8x)**. These are for the test phrase (max 5 sounding voices), not a worst-case 6-voice load; Plaits has the least headroom |
+| **Pi Zero vs host audio** | **real hardware, matches** | the 81 WAVs rendered on the Pi were copied back over the USB link and compared with the host render of the same tree: relative RMS difference < 0.05 % on every file |
+| **Real USB audio capture (UAC2 gadget -> host)** | **NOT done: tooling written, switch pending a root step on the Pi** | the Pi is on `g_ether` (no UAC2 gadget) and `no3z` has no passwordless sudo, so the gadget switch could not be performed from this session (no credentials were guessed or reused). Written and tested what can be tested off-board: `scripts/uac2-bench.sh` (g_ether -> ECM+UAC2+MIDI composite gadget with the same MACs/IPv4, dead-man revert timer, runtime only; `bash -n` and `--dry-run` pass; the ConfigFS section itself is **untested**, no root and no `dummy_hcd` on the dev host), `scripts/uac2-capture.sh` (host `arecord` + Pi `aplay` + compare) and `tools/uac2_compare.py` (tested on synthetic captures built from the real Pi WAVs: padded exact copy -> EXACT; 50 lost frames, shifted stream, halved level -> FAIL). Procedure in [USB_GADGET.md](USB_GADGET.md). The 81 Pi WAVs above were rendered on the Pi and transferred over USB **Ethernet**, i.e. **not** captured through the audio gadget. The installed service/daemon was not changed or restarted; this session's build lives in `~/zero-os-deploy/build-test` and `src-test` on the Pi |
+| Pitch accuracy (autocorrelation, A2..A5, default patches) | **measured, not asserted** | sine/ladder/gfunk/phase/fm6 within 0.2 c; digital/chorus_poly <= 0.7 c; fm/lofi/layered_pcm/trio/analog <= 5 c; padsynth -5 c (its detune). **Not exact:** `wheel` +15..+38 c, `plaits` +-28 c (crude estimator on plucked sounds), `physical` string model reads 442-445 Hz for 440 (membrane exact, modal inharmonic). Vendored behaviours, no tuning spec in the repo, left unchanged |
+
+Known, deliberately not changed:
+- `physical` with DECAY <= ~0.3 keeps ringing after note-off (no release damper in the model) and the voice is
+  not reaped; stealing bounds it.
+- Two or more drum/Plaits voices draw from process-global RNGs (`rand()`, `stmlib::Random`), so their noise is
+  not bit-reproducible across block sizes (single voice is).
+- `analog/sync_bass` and `gfunk/soft_chord_stab` carry ~2 % DC (hard sync / folded sounds); the test limit is 3 %.
+- `chorus_poly`, `layered_pcm`, `padsynth` now swell their surviving voices over ~200 ms when others end
+  (was an instant step); a sustained note still gets louder as other voices end, by design of the 0.9/count
+  normalisation.
+
 ## 2026-12-08 — standalone profile (Pi Zero as USB host): simulator-tested vs hardware-pending
 
 Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):

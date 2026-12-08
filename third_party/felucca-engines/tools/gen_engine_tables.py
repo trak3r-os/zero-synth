@@ -55,7 +55,11 @@ def pitch():
     L += ["/* phase increment of pitch p in 1/16 semitone, 0..2047 (MIDI 0..127): 440 Hz * 2^((p / 16 - 69) / 12) */",
           "static inline uint32_t pitch_inc(uint32_t p)",
           "{",
-          "    uint32_t i = p + 64u, o = (i * 21846u) >> 22;     /* i / 192: the octave above PITCH_OCT's - 10 */",
+          "    uint32_t i, o;",
+          "    if (p > 2047u) p = 2047u;      /* ZERO-OS: callers (TRIO intervals/detune) can pass p past 2047 or a wrapped negative;",
+          "                                      the shift 10 - o below is then negative (undefined; garbage on x86, 0 on ARM) */",
+          "    i = p + 64u;",
+          "    o = (i * 21846u) >> 22;     /* i / 192: the octave above PITCH_OCT's - 10 */",
           "    return PITCH_OCT[i - o * 192u] >> (10u - o);",
           "}"]
     return L

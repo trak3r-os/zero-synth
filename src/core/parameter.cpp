@@ -12,8 +12,10 @@ float enumeratedSteps(const ParameterDescriptor& d) {
 }
 } // namespace
 
+// NaN must never reach an engine: std::clamp passes it through, and one NaN in a
+// smoother or filter coefficient poisons the voice until the next reset.
 float mapNormalizedToReal(const ParameterDescriptor& d, float normalized) {
-    float n = std::clamp(normalized, 0.0f, 1.0f);
+    float n = std::isnan(normalized) ? 0.0f : std::clamp(normalized, 0.0f, 1.0f);
     if (d.type == ParameterType::Enumerated || d.type == ParameterType::Toggle) {
         // Real value is the selected index (min + index).
         return d.min + std::round(n * enumeratedSteps(d));
@@ -22,6 +24,7 @@ float mapNormalizedToReal(const ParameterDescriptor& d, float normalized) {
 }
 
 float mapRealToNormalized(const ParameterDescriptor& d, float real) {
+    if (std::isnan(real)) return 0.0f;
     if (d.type == ParameterType::Enumerated || d.type == ParameterType::Toggle) {
         float steps = enumeratedSteps(d);
         if (steps <= 0.0f) return 0.0f;
@@ -50,6 +53,7 @@ const ParameterDescriptor* ParameterSet::descriptor(ParameterId id) const {
 }
 
 void ParameterSet::setNormalized(ParameterId id, float value) {
+    if (std::isnan(value)) return; // ignored: keep the previous valid value
     for (std::size_t i = 0; i < descriptors_.size(); ++i) {
         if (descriptors_[i].id == id) {
             values_[i] = std::clamp(value, 0.0f, 1.0f);

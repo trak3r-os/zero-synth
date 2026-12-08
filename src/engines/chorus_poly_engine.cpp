@@ -36,6 +36,7 @@ ChorusPolyEngine::ChorusPolyEngine() {
 }
 
 bool ChorusPolyEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
+    voiceGain_.setSampleRate(sampleRate);
     if (sampleRate < info_.minSampleRate || sampleRate > info_.maxSampleRate) return false;
     sampleRate_ = sampleRate;
     voices_.setMaxVoices(kMaxVoices);
@@ -91,6 +92,7 @@ void ChorusPolyEngine::startVoice(unsigned int slot, int note, float velocity) {
 
 void ChorusPolyEngine::reset() {
     voices_.allSoundOff();
+    voiceGain_.reset();
     for (auto& v : dspVoices_) {
         v.ampEnv.reset();
         v.filtEnv.reset();
@@ -212,7 +214,7 @@ void ChorusPolyEngine::process(float* left, float* right, unsigned int frames) {
         }
         // Adaptive voice gain: the sounding-voice sum peaks near 0.9 at any
         // polyphony (deterministic per sample, so block-size independent).
-        const float kVoiceGain = 0.9f / (act > 0 ? static_cast<float>(act) : 1.0f);
+        const float kVoiceGain = voiceGain_.next(act);
         for (unsigned int s = 0; s < kMaxVoices; ++s) {
             const VoiceSlot& slot = voices_.slot(s);
             if (!slot.active && !slot.sustaining && !slot.releasing) continue;
@@ -225,11 +227,15 @@ void ChorusPolyEngine::process(float* left, float* right, unsigned int frames) {
             v.osc.setWaveform(OscWaveform::Saw);
             v.pulse.setWaveform(OscWaveform::Square);
             // Live PWM: width = base +- depth * 0.45 around base.
-            v.pulse.setPulseWidth(std::clamp(pwmBase + (pwmDepth - 0.5f) * 0.9f, 0.05f, 0.95f));
+            const float pulseWidth = std::clamp(pwmBase + (pwmDepth - 0.5f) * 0.9f, 0.05f, 0.95f);
+            v.pulse.setPulseWidth(pulseWidth);
 
             float src = 0.0f;
             if (wave == 0 || wave == 2) src += v.osc.processSample();
-            if (wave == 1 || wave == 2) src += 0.8f * v.pulse.processSample();
+            // A pulse of width w has mean 2w - 1 (the default PWM macro of 0 gives a 5 %
+            // pulse: DC -0.9). Subtract it so every width is DC-free; otherwise the DC is
+            // multiplied by the envelope (thump on every note) and eats headroom.
+            if (wave == 1 || wave == 2) src += 0.8f * (v.pulse.processSample() - (2.0f * pulseWidth - 1.0f));
             if (subMix > 0.0f) src += subMix * 0.7f * v.sub.processSample();
             src *= 0.4f; // bounded source: saw+pulse+sub <= 2.7 * 0.4
 

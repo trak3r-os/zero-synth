@@ -210,7 +210,14 @@ float LadderMonoEngine::ladderLowpass(float in, float cutoffHz, float resonance)
     float a = 1.0f - std::exp(-2.0f * 3.14159265f * fc / sr);
     if (a > 0.9f) a = 0.9f;
     const float fb = resonance * 4.0f; // 0..3.8, below self-oscillation with drive bounded
-    float x = in - fb * ladder_[kPoles - 1];
+    // Saturate the feedback path (cheap rational tanh, hard-limited at +-1).
+    // With a linear feedback the loop is unstable at high cutoff + high
+    // resonance (unit delay, one-pole coefficient up to 0.9) and the state
+    // diverges to inf/NaN. Bounded feedback keeps |x| <= |in| + fb, and every
+    // pole is a convex average of x, so the whole ladder stays bounded.
+    const float y = ladder_[kPoles - 1];
+    const float fbSat = (y >= 3.0f) ? 1.0f : (y <= -3.0f) ? -1.0f : y * (27.0f + y * y) / (27.0f + 9.0f * y * y);
+    float x = in - fb * fbSat;
     for (unsigned int p = 0; p < kPoles; ++p) {
         ladder_[p] += a * (x - ladder_[p]);
         x = ladder_[p];

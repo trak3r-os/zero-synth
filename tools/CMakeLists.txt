@@ -10,6 +10,9 @@ target_link_libraries(zero-os-daemon PRIVATE zero_core)
 add_executable(zero-render-preset render_preset.cpp)
 target_link_libraries(zero-render-preset PRIVATE zero_core)
 
+add_executable(zero-engine-check engine_check.cpp)
+target_link_libraries(zero-engine-check PRIVATE zero_core)
+
 add_executable(zero-panel-sim panel_sim.cpp)
 target_link_libraries(zero-panel-sim PRIVATE zero_core)
 

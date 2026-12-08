@@ -59,7 +59,11 @@ static inline int32_t fe_pole(int32_t a)                /* a: 0..32767 */
 }
 #endif
 
-static inline int32_t mulq15(int32_t a, int32_t b) { return (a * b) >> 15; }
+/* ZERO-OS local change: the product is formed in 64 bits. NOISE's pink/brown mix calls this with a
+ * difference outside Q15 (e.g. 70835 * 32760), which overflows a signed 32-bit multiply (undefined
+ * behaviour; on the wrapped value it produced a wrong sample). Results are unchanged whenever the
+ * 32-bit product did not overflow; on ARMv6 it is a single SMULL. */
+static inline int32_t mulq15(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 15); }
 /* a * k / 65536 without 64-bit: a up to 2^31, k Q16 */
 static inline int32_t mulq16(int32_t a, uint32_t k)
 {

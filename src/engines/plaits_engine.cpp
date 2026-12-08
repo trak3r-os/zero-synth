@@ -94,7 +94,11 @@ bool PlaitsEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
         v.arena.assign(kArenaBytes, 0);
         v.env.setSampleRate(sampleRate);
     }
-    blockBuffer_.assign(maxBlockSize, 0.0f);
+    // The DSP renders fixed kBlock-sample quanta whatever the host block size,
+    // so the quantum buffers must hold a full quantum even for tiny host blocks.
+    blockBuffer_.assign(kBlock, 0.0f);
+    acc_.assign(kBlock, 0.0f);
+    accFill_ = 0;
     tmpOut_.assign(kMaxBlock, 0.0f);
     tmpAux_.assign(kMaxBlock, 0.0f);
     model_ = static_cast<int>(params_.getReal(plaits_param::kModel));
@@ -104,6 +108,7 @@ bool PlaitsEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
 }
 
 void PlaitsEngine::reset() {
+    accFill_ = 0;
     voices_.allSoundOff();
     for (auto& v : dspVoices_) {
         if (v.engine.ptr) v.engine.ptr->Reset();
@@ -224,26 +229,27 @@ void PlaitsEngine::renderQuantum() {
 
 void PlaitsEngine::process(float* left, float* right, unsigned int frames) {
     if (!left || !right) return;
-    if (frames > blockBuffer_.size()) frames = static_cast<unsigned int>(blockBuffer_.size());
-    // The Plaits engines render in 12-sample blocks; buffer to the quantum.
-    acc_.assign(kBlock, 0.0f);
-    std::size_t done = 0, accFill = 0;
+    // The Plaits engines render in kBlock-sample quanta. The partially consumed
+    // quantum persists across calls (acc_/accFill_), so output is identical
+    // for any host block size and no samples are skipped or repeated.
+    if (acc_.size() < kBlock) return; // not initialized
+    unsigned int done = 0;
     while (done < frames) {
-        if (accFill == 0) {
+        if (accFill_ == 0) {
             std::fill(blockBuffer_.begin(), blockBuffer_.begin() + kBlock, 0.0f);
             renderQuantum();
             std::copy(blockBuffer_.begin(), blockBuffer_.begin() + kBlock, acc_.begin());
         }
-        const std::size_t take = std::min<std::size_t>(frames - done, kBlock - accFill);
+        const std::size_t take = std::min<std::size_t>(frames - done, kBlock - accFill_);
         for (std::size_t i = 0; i < take; ++i) {
             // final sum clamp: per-voice clamps alone do not bound a 6-voice chord
-            float v = std::clamp(acc_[accFill + i], -0.99f, 0.99f);
+            float v = std::clamp(acc_[accFill_ + i], -0.99f, 0.99f);
             left[done + i] += v;
             right[done + i] += v;
         }
-        accFill += take;
-        if (accFill == kBlock) accFill = 0;
-        done += take;
+        accFill_ += take;
+        if (accFill_ == kBlock) accFill_ = 0;
+        done += static_cast<unsigned int>(take);
     }
 }
 

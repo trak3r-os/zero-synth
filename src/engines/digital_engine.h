@@ -56,6 +56,9 @@ private:
     VoiceManager voices_;
 
     // Voice state.
+    // DC blocker after the wavefolder (morphing two tables then folding gives an
+    // asymmetric wave, i.e. DC). One-pole high-pass, ~10 Hz.
+    float dcX_ = 0.0f, dcY_ = 0.0f;
     float phase_ = 0.0f;
     AdsrEnvelope ampEnv_;
     StateVariableFilter excFilter_; // excitation brightness

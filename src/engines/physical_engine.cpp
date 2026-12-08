@@ -57,6 +57,7 @@ ParameterId PhysicalEngine::canonicalOf(ParameterId id) {
 bool PhysicalEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
     if (sampleRate != 44100.0) return false; // vendored DSP is 44.1 kHz only
     voices_.setMaxVoices(PHYS_NVOICE);
+    if (inst_) phys_destroy(inst_); // initialize() may be called again (rate/block change)
     inst_ = phys_create();
     if (!inst_) return false;
     intBuf_.assign(maxBlockSize, 0);

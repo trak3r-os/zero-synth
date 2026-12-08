@@ -21,7 +21,16 @@
   ZERO-OS runs NPART = 1 per instance and needs independent instances, so the
   state types moved to `eng_wheel_state.h` and each instance carries them in
   its own `track_t` (`wheel`, `wheel_v[]`); `eng_wheel.c` accesses
-  `t->wheel` / `t->wheel_v[vi]` instead. No DSP arithmetic changed: a host
+  `t->wheel` / `t->wheel_v[vi]` instead. Second local change: `src/dsp.c`
+  `mulq15()` forms its product in 64 bits (was a signed 32-bit multiply that
+  overflowed, undefined behaviour, in NOISE's pink/brown colour mix, e.g.
+  `70835 * 32760`; found with UBSan by the `EngineStress` suite, 2026-12-08);
+  results are identical whenever the old product did not overflow. Third:
+  the generated `fe_tables_44100.h` `pitch_inc()` clamps its argument to the
+  documented 0..2047 (TRIO's interval/detune sums go past it; the shift
+  `10 - o` then went negative, undefined). The generator
+  `tools/gen_engine_tables.py` emits this function: it is patched the same way
+  so a regeneration does not lose the clamp. No DSP arithmetic changed: a host
   built from the vendored adapted WHEEL renders bit-identical to upstream's
   `tests/golden.txt` wheel lines (verified on the review host). All other
   vendored files are unmodified. The ZERO-OS host adapter

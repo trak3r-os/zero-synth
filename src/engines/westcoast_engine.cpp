@@ -149,6 +149,14 @@ void WestCoastEngine::process(float* left, float* right, unsigned int frames) {
     float* buf = blockBuffer_.data();
     for (unsigned int i = 0; i < frames; ++i) buf[i] = 0.0f;
 
+    // The single LPG voice has finished: free released slots so the engine goes
+    // idle (activeVoiceCount() -> 0, no per-sample DSP until the next note).
+    if (!lpgEnv_.active() && strike_ <= 1e-4f) {
+        for (unsigned int s = 0; s < voices_.maxVoices(); ++s) {
+            VoiceSlot& slot = voices_.slot(s);
+            if (slot.releasing && !slot.sustaining) slot.releasing = false;
+        }
+    }
     const bool active = voices_.activeCount() > 0 || lpgEnv_.active() || strike_ > 1e-4f;
     if (!active) {
         for (unsigned int i = 0; i < frames; ++i) {

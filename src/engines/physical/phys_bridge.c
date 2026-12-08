@@ -18,6 +18,8 @@
 #define PHYS_BLK 32
 #define PHYS_LOGF0 50857777 /* log2 of MIDI note 0's frequency, Q24 (as in the FM6 core) */
 
+#define PHYS_REAP_PEAK 512
+
 typedef struct phys_voice {
     px_modal_t modal;   /* MODAL and MEMB state */
     px_string_t string; /* STRING state (only one of the two is used per model) */
@@ -170,8 +172,12 @@ static void phys_block(phys_inst_t* inst, int32_t* out, int32_t bend16)
                 if (a > peak) peak = a;
             }
         }
-        /* reap voices rung out below -84 dBFS (Q20) for ~23 ms */
-        if (peak < 64) {
+        /* Reap voices rung out below PHYS_REAP_PEAK (Q20) for ~23 ms. The fixed-point
+         * string/modal loops settle on a rounding-noise floor of about 6e-5..1.3e-4
+         * of full scale instead of decaying to zero, so a threshold below that
+         * (the old 64, -84 dBFS) never fired and one note kept a voice, and the
+         * CPU, busy forever. 512 is about -66 dBFS internal (-72 dBFS at the output): inaudible, above the floor. */
+        if (peak < PHYS_REAP_PEAK) {
             if (++v->quiet >= 32)
                 v->live = 0;
         } else {

@@ -88,6 +88,7 @@ void PadsynthEngine::buildTables() {
 }
 
 bool PadsynthEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
+    voiceGain_.setSampleRate(sampleRate);
     if (sampleRate < info_.minSampleRate || sampleRate > info_.maxSampleRate) return false;
     sampleRate_ = sampleRate;
     voices_.setMaxVoices(kMaxVoices);
@@ -115,6 +116,7 @@ bool PadsynthEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
 
 void PadsynthEngine::reset() {
     voices_.allSoundOff();
+    voiceGain_.reset();
     for (auto& v : dspVoices_) {
         v.env.reset();
         v.phase = 0.0f;
@@ -248,7 +250,7 @@ void PadsynthEngine::process(float* left, float* right, unsigned int frames) {
             const VoiceSlot& slot = voices_.slot(s);
             if (slot.active || slot.sustaining || slot.releasing) ++act;
         }
-        const float voiceGain = 0.9f / (act > 0 ? static_cast<float>(act) : 1.0f);
+        const float voiceGain = voiceGain_.next(act);
 
         for (unsigned int s = 0; s < kMaxVoices; ++s) {
             const VoiceSlot& slot = voices_.slot(s);
