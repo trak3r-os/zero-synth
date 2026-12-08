@@ -17,7 +17,7 @@
 
 ![ZERO-OS OLED panel screens (simulator render)](docs/images/oled-sheet.png)
 
-<sub>The six screens above are the firmware's own panel frames (Home, Engine list, macro edit, Performance, details, xrun), drawn through the same
+<sub>The nine frames above are the firmware's own panel screens (Home and its menu selector, Engine list, macro edit, Performance, xrun, and the Settings screen idle, editing and scrolled), drawn through the same
 SSD1306 framebuffer the panel worker flushes to the OLED. They are **simulator renders**,
 not photographs of a physical display (see [Verification](#verification-status)).</sub>
 
@@ -74,15 +74,16 @@ exist yet**; this is the place it will appear.
 
 ## The panel (OLED + encoder)
 
-One 128×64 SSD1306/SH1106 and one EC11 encoder navigate five screens. They are drawn graphically — header band, voice pips, load/peak meters, macro sliders, scrollable lists — through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). The 16×8 text frame (`PanelModel::renderLines()`) remains for the terminal simulator and tests.
+One 128×64 SSD1306/SH1106 and one EC11 encoder navigate six screens: **rotate** to move the highlight, **push** to select, **hold** to go back. They are drawn graphically — header band, voice pips, load/peak meters, macro sliders, scrollable lists — through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). The 16×8 text frame (`PanelModel::renderLines()`) remains for the terminal simulator and tests.
 
 | Screen | What it shows |
 | --- | --- |
-| **Home** | Engine, preset, live voice count, MIDI activity, audio status (`AUDIO OK` / `XRUN` / `WAIT HOST`) |
+| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status, and a menu selector (rotate, push to enter) |
 | **Engine** | Pick any of the registered engines |
 | **Preset** | Factory and user presets of the active engine |
 | **Macros** | The four engine macros with bars; encoder edits live |
 | **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks — from an audio-owned telemetry snapshot |
+| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction — applied live, saved on confirm |
 
 <p align="center">
   <img src="docs/images/oled-engine.png" width="32%" alt="Engine screen">

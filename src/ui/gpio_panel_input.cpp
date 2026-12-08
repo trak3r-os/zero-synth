@@ -8,6 +8,7 @@
 #include <linux/gpio.h>
 #endif
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
@@ -26,6 +27,11 @@ bool GpioPanelInput::start() {
     std::snprintf(path, sizeof(path), "/dev/gpiochip%u", chip_);
     chipFd_ = ::open(path, O_RDWR | O_CLOEXEC);
     if (chipFd_ < 0) return false; // no GPIO on this host: simulator fallback
+    if (!requestLines()) {
+        ::close(chipFd_);
+        chipFd_ = -1;
+        return false;
+    }
     running_ = true;
     thread_ = std::thread([this] { run(); });
     return true;
@@ -63,9 +69,10 @@ bool GpioPanelInput::pollAction(PanelAction& out) {
 }
 
 #if defined(__linux__)
-void GpioPanelInput::run() {
-    // Request the three lines as inputs with pull-ups (gpiochip ABI v1,
-    // available on every kernel; v2 preferred when the headers have it).
+// Requests CLK/DT/KEY as pulled-up inputs. Done synchronously in start() so a
+// failure (line busy, no permission) is reported to the caller instead of
+// leaving a "running" panel that never sees an edge.
+bool GpioPanelInput::requestLines() {
 #if defined(GPIO_V2_GET_LINE_IOCTL)
     gpio_v2_line_request req{};
     std::snprintf(req.consumer, sizeof(req.consumer), "zero-os-panel");
@@ -74,7 +81,10 @@ void GpioPanelInput::run() {
     req.offsets[1] = dtGpio_;
     req.offsets[2] = keyGpio_;
     req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
-    if (ioctl(chipFd_, GPIO_V2_GET_LINE_IOCTL, &req) < 0) { running_ = false; return; }
+    if (ioctl(chipFd_, GPIO_V2_GET_LINE_IOCTL, &req) < 0) {
+        std::fprintf(stderr, "[zero-os] panel: GPIO line request failed: %s\n", std::strerror(errno));
+        return false;
+    }
     lineFd_ = req.fd;
 #else
     gpiohandle_request req{};
@@ -87,31 +97,54 @@ void GpioPanelInput::run() {
 #if defined(GPIOHANDLE_REQUEST_BIAS_PULL_UP)
     req.flags |= GPIOHANDLE_REQUEST_BIAS_PULL_UP;
 #endif
-    if (ioctl(chipFd_, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) { running_ = false; return; }
+    if (ioctl(chipFd_, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) {
+        std::fprintf(stderr, "[zero-os] panel: GPIO line request failed: %s\n", std::strerror(errno));
+        return false;
+    }
     lineFd_ = req.fd;
 #endif
+    return true;
+}
+
+bool GpioPanelInput::readLines(bool& clk, bool& dt, bool& key) {
+#if defined(GPIO_V2_GET_LINE_VALUES_IOCTL)
+    gpio_v2_line_values vals{};
+    vals.mask = 0x7;
+    if (ioctl(lineFd_, GPIO_V2_GET_LINE_VALUES_IOCTL, &vals) != 0) return false;
+    clk = (vals.bits & (1ull << 0)) != 0;
+    dt = (vals.bits & (1ull << 1)) != 0;
+    key = (vals.bits & (1ull << 2)) != 0;
+#else
+    gpiohandle_data vals{};
+    if (ioctl(lineFd_, GPIOHANDLE_GET_LINE_VALUES_IOCTL, &vals) != 0) return false;
+    clk = vals.values[0] != 0;
+    dt = vals.values[1] != 0;
+    key = vals.values[2] != 0;
+#endif
+    return true;
+}
+
+void GpioPanelInput::run() {
     // Poll values every 1 ms (simple, kernel-version independent).
+    // Lines idle high (pull-ups); the EC11 switch shorts KEY to ground, so a
+    // press is a LOW level.
+    {
+        bool clk = true, dt = true, key = true;
+        if (readLines(clk, dt, key)) {
+            quad_.sync(clk, dt); // start from the detent the knob actually rests in
+            prevClk_ = clk;
+            prevDt_ = dt;
+        }
+    }
     while (running_) {
-#if defined(GPIO_V2_GET_LINE_VALUES_IOCTL)
-        gpio_v2_line_values vals{};
-#else
-        gpiohandle_data vals{};
-#endif
-#if defined(GPIO_V2_GET_LINE_VALUES_IOCTL)
-        if (ioctl(lineFd_, GPIO_V2_GET_LINE_VALUES_IOCTL, &vals) == 0) {
-            bool clk = (vals.bits & (1ull << 0)) != 0;
-            bool dt = (vals.bits & (1ull << 1)) != 0;
-            bool key = (vals.bits & (1ull << 2)) != 0;
-#else
-        if (ioctl(lineFd_, GPIOHANDLE_GET_LINE_VALUES_IOCTL, &vals) == 0) {
-            bool clk = (vals.values[0] != 0);
-            bool dt = (vals.values[1] != 0);
-            bool key = (vals.values[2] != 0);
-#endif
+        bool clk = true, dt = true, key = true;
+        if (readLines(clk, dt, key)) {
             if (clk != prevClk_ || dt != prevDt_) {
+                // Clockwise (CLK leads) decodes as +1 = Next; the panel setting
+                // "reverse encoder" flips it for differently wired knobs.
                 int step = quad_.feed(clk, dt);
-                if (step > 0) push(PanelAction::Up);
-                else if (step < 0) push(PanelAction::Down);
+                if (step > 0) push(PanelAction::Next);
+                else if (step < 0) push(PanelAction::Prev);
             }
             prevClk_ = clk;
             prevDt_ = dt;
@@ -119,7 +152,7 @@ void GpioPanelInput::run() {
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch())
                     .count());
-            KeyEvent ke = key_.feed(key, nowMs);
+            KeyEvent ke = key_.feed(!key, nowMs); // pressed = low
             if (ke == KeyEvent::ShortPress) push(PanelAction::Select);
             else if (ke == KeyEvent::LongPress) push(PanelAction::Back);
             prevKey_ = key;

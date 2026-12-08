@@ -3,6 +3,7 @@
 // with a scripted fake input source.
 #include "ui/gpio_panel_input.h"
 #include "ui/panel_input.h"
+#include "ui/panel_settings.h"
 #include "ui/panel_model.h"
 #include "ui/panel_worker.h"
 #include "ui/panel_telemetry.h"
@@ -12,7 +13,10 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -207,4 +211,192 @@ ZERO_TEST(PanelHw, GraphicalViewRendersEveryScreenInsideTheFrame) {
     ZERO_CHECK(frames[1] != frames[2]);
     ZERO_CHECK(frames[2] != frames[3]);
     ZERO_CHECK(frames[4 + 2] != frames[4 + 5]);   // normal vs xrun telemetry
+}
+
+// ---- settings, idle timer, display controls, worker power policy ----
+
+ZERO_TEST(PanelHw, DecoderMatchesEdgesCapturedFromTheRealEncoder) {
+    // Edge order recorded on the Pi (idle high): one direction is
+    // CLK fall, DT fall, CLK rise, DT rise; the other has DT leading.
+    QuadratureDecoder q;
+    q.sync(true, true);
+    int sum = 0;
+    sum += q.feed(false, true);  // CLK fall
+    sum += q.feed(false, false); // DT fall
+    sum += q.feed(true, false);  // CLK rise
+    sum += q.feed(true, true);   // DT rise
+    ZERO_CHECK(sum == -1);
+    sum = 0;
+    sum += q.feed(true, false);  // DT fall
+    sum += q.feed(false, false); // CLK fall
+    sum += q.feed(false, true);  // DT rise
+    sum += q.feed(true, true);   // CLK rise
+    ZERO_CHECK(sum == 1);
+    // sync() adopts a knob resting at a different detent without a step.
+    q.sync(false, false);
+    ZERO_CHECK(q.feed(false, false) == 0);
+}
+
+ZERO_TEST(PanelHw, StepChoiceWalksTheTableAndClamps) {
+    const auto& t = SettingChoices::kDimAfter; // 0 1 2 5 10 15 30
+    const unsigned n = sizeof(t) / sizeof(t[0]);
+    ZERO_CHECK(stepChoice(t, n, 2, +1) == 5);
+    ZERO_CHECK(stepChoice(t, n, 2, -1) == 1);
+    ZERO_CHECK(stepChoice(t, n, 30, +1) == 30);
+    ZERO_CHECK(stepChoice(t, n, 0, -1) == 0);
+    ZERO_CHECK(stepChoice(t, n, 7, +1) == 10);  // off-table value moves forward
+    ZERO_CHECK(stepChoice(t, n, 7, -1) == 5);   // ...and backward
+    ZERO_CHECK(contrastForPercent(0) == 0);
+    ZERO_CHECK(contrastForPercent(100) == 255);
+    ZERO_CHECK(contrastForPercent(50) == 128);
+}
+
+ZERO_TEST(PanelHw, SettingsFileRoundTripsAndSanitizes) {
+    const std::string path = "zero_panel_settings_test.conf";
+    PanelSettings s;
+    s.brightness = 40;
+    s.dimAfterMin = 5;
+    s.dimLevel = 20;
+    s.sleepAfterMin = 60;
+    s.flip = true;
+    s.reverseEncoder = true;
+    ZERO_CHECK(savePanelSettings(path, s));
+    PanelSettings back;
+    ZERO_CHECK(loadPanelSettings(path, back));
+    ZERO_CHECK(back == s);
+    // Garbage values are clamped; unknown keys and bad lines are ignored.
+    std::FILE* f = std::fopen(path.c_str(), "w");
+    ZERO_CHECK(f != nullptr);
+    std::fputs("brightness=0\ndim_level=0\nnonsense\nunknown=3\nsleep_after_min=999\n", f);
+    std::fclose(f);
+    PanelSettings clamped;
+    ZERO_CHECK(loadPanelSettings(path, clamped));
+    ZERO_CHECK(clamped.brightness == 10);
+    ZERO_CHECK(clamped.dimLevel == 1);
+    ZERO_CHECK(clamped.sleepAfterMin == PanelSettings{}.sleepAfterMin); // 999 does not fit: line skipped
+    std::remove(path.c_str());
+    PanelSettings missing;
+    ZERO_CHECK(!loadPanelSettings("does/not/exist.conf", missing));
+}
+
+ZERO_TEST(PanelHw, IdleTimerDimsThenSleepsAndWakesOnActivity) {
+    PanelSettings s;
+    s.dimAfterMin = 2;
+    s.sleepAfterMin = 10;
+    IdleTimer t;
+    t.activity(0);
+    ZERO_CHECK(t.update(119'999, s) == ScreenState::Awake);
+    ZERO_CHECK(t.update(120'000, s) == ScreenState::Dimmed);
+    ZERO_CHECK(t.update(599'999, s) == ScreenState::Dimmed);
+    ZERO_CHECK(t.update(600'000, s) == ScreenState::Sleep);
+    ZERO_CHECK(t.activity(601'000) == ScreenState::Sleep); // reports what it woke from
+    ZERO_CHECK(t.update(601'000, s) == ScreenState::Awake);
+    s.dimAfterMin = 0;
+    s.sleepAfterMin = 0; // both disabled: never leaves Awake
+    ZERO_CHECK(t.update(100'000'000, s) == ScreenState::Awake);
+}
+
+ZERO_TEST(PanelHw, DisplayControlsAreTrackedHeadless) {
+    Ssd1306Display d;
+    ZERO_CHECK(d.powered() && !d.flipped());
+    d.setContrast(0x20);
+    d.setPower(false);
+    d.setFlip(true);
+    ZERO_CHECK(d.contrast() == 0x20);
+    ZERO_CHECK(!d.powered());
+    ZERO_CHECK(d.flipped());
+}
+
+namespace {
+class LiveInput final : public PanelInputSource {
+public:
+    void push(PanelAction a) {
+        std::lock_guard<std::mutex> g(m_);
+        q_.push_back(a);
+    }
+    bool pollAction(PanelAction& out) override {
+        std::lock_guard<std::mutex> g(m_);
+        if (q_.empty()) return false;
+        out = q_.front();
+        q_.erase(q_.begin());
+        return true;
+    }
+private:
+    std::mutex m_;
+    std::vector<PanelAction> q_;
+};
+
+template <typename F>
+bool waitFor(F cond) {
+    for (int i = 0; i < 400; ++i) {
+        if (cond()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return cond();
+}
+} // namespace
+
+ZERO_TEST(PanelHw, WorkerDimsThenMinimumBrightnessNeverOffAndInputWakes) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel model(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    PanelSettings s;
+    s.brightness = 80;
+    s.dimAfterMin = 1;
+    s.dimLevel = 10;
+    s.sleepAfterMin = 2;
+    model.setSettings(s);
+    LiveInput input;
+    Ssd1306Display display;
+    std::atomic<std::uint64_t> clock{0};
+    PanelWorker w(model, input, display);
+    w.setClock([&] { return clock.load(); });
+    ZERO_CHECK(w.start());
+    ZERO_CHECK(waitFor([&] { return display.contrast() == contrastForPercent(80); }));
+    clock = 60'000;
+    ZERO_CHECK(waitFor([&] { return display.contrast() == contrastForPercent(10); }));
+    clock = 120'000;
+    ZERO_CHECK(waitFor([&] { return display.contrast() == 0; }));
+    ZERO_CHECK(display.powered()); // minimum brightness, never display-off
+    // Any input restores full brightness and is handled normally.
+    input.push(PanelAction::Next);
+    ZERO_CHECK(waitFor([&] { return display.contrast() == contrastForPercent(80); }));
+    ZERO_CHECK(waitFor([&] { return model.menuIndex() == 1; }));
+    ZERO_CHECK(display.powered());
+    // Idle again: it dims again from the moment of that input.
+    clock = 120'000 + 60'000;
+    ZERO_CHECK(waitFor([&] { return display.contrast() == contrastForPercent(10); }));
+    w.stop();
+}
+
+ZERO_TEST(PanelHw, WorkerPersistsConfirmedSettingsAndReloadsThem) {
+    const std::string path = "zero_worker_settings_test.conf";
+    std::remove(path.c_str());
+    {
+        EngineRegistry::instance().registerBuiltinEngines();
+        PanelModel model(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+        LiveInput input;
+        Ssd1306Display display;
+        PanelWorker w(model, input, display);
+        w.setSettingsPath(path); // file missing: defaults stay
+        ZERO_CHECK(w.start());
+        // Home -> SETTINGS (4 turns + push), edit BRIGHTNESS down one step, confirm.
+        for (int i = 0; i < 4; ++i) input.push(PanelAction::Next);
+        input.push(PanelAction::Select);
+        input.push(PanelAction::Select);
+        input.push(PanelAction::Prev);
+        input.push(PanelAction::Select);
+        ZERO_CHECK(waitFor([&] {
+            PanelSettings on;
+            return loadPanelSettings(path, on) && on.brightness == 70;
+        }));
+        w.stop();
+    }
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel again(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    LiveInput input2;
+    Ssd1306Display display2;
+    PanelWorker w2(again, input2, display2);
+    w2.setSettingsPath(path);
+    ZERO_CHECK(again.settings().brightness == 70);
+    std::remove(path.c_str());
 }

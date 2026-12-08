@@ -28,6 +28,8 @@ public:
 
 private:
     void run();
+    bool requestLines();
+    bool readLines(bool& clk, bool& dt, bool& key);
     bool push(PanelAction a);
 
     unsigned int chip_, clkGpio_, dtGpio_, keyGpio_;

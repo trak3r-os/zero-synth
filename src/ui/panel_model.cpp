@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <dirent.h>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace zero::ui {
@@ -92,6 +93,7 @@ bool PanelModel::selectEngine(const std::string& id) {
     screen_ = PanelScreen::Home;
     cursor_ = 0;
     editing_ = false;
+    settingsEditing_ = false;
     rebuildMacros();
     refreshPresetList();
     return true;
@@ -105,6 +107,7 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
     screen_ = PanelScreen::Home;
     cursor_ = 0;
     editing_ = false;
+    settingsEditing_ = false;
     rebuildMacros();
     refreshPresetList();
 }
@@ -199,10 +202,181 @@ void PanelModel::applyEditValue() {
         engine_->setParameter(macroIds_[cursor_], editValue_);
 }
 
-void PanelModel::handleAction(PanelAction action) {
-    if (!engine_) return;
-    midiActivity_ = midiActivity_; // activity flag is host-driven; untouched here
+const char* homeItemName(int index) {
+    switch (static_cast<HomeItem>(index)) {
+    case HomeItem::Engine: return "ENGINE";
+    case HomeItem::Preset: return "PRESET";
+    case HomeItem::Macros: return "MACROS";
+    case HomeItem::Performance: return "PERF";
+    case HomeItem::Settings: return "SETTINGS";
+    }
+    return "";
+}
 
+void PanelModel::enterHomeItem(int item) {
+    switch (static_cast<HomeItem>(item)) {
+    case HomeItem::Engine:
+        screen_ = PanelScreen::Engine;
+        cursor_ = 0;
+        for (size_t i = 0; i < engineIds_.size(); ++i)
+            if (engineIds_[i] == currentEngineId()) cursor_ = static_cast<int>(i);
+        break;
+    case HomeItem::Preset:
+        screen_ = PanelScreen::Preset;
+        cursor_ = 0;
+        break;
+    case HomeItem::Macros:
+        screen_ = PanelScreen::Macros;
+        cursor_ = 0;
+        break;
+    case HomeItem::Performance:
+        screen_ = PanelScreen::Performance;
+        perfPage_ = 0;
+        confirmingReset_ = false;
+        break;
+    case HomeItem::Settings:
+        screen_ = PanelScreen::Settings;
+        cursor_ = 0;
+        settingsEditing_ = false;
+        break;
+    }
+}
+
+std::string PanelModel::settingsRowName(int row) {
+    switch (static_cast<SettingsRow>(row)) {
+    case SettingsRow::Brightness: return "BRIGHTNESS";
+    case SettingsRow::AutoDim: return "AUTO DIM";
+    case SettingsRow::DimLevel: return "DIM LEVEL";
+    case SettingsRow::Sleep: return "SLEEP";
+    case SettingsRow::Flip: return "FLIP";
+    case SettingsRow::Encoder: return "ENCODER";
+    case SettingsRow::Back: return "BACK";
+    }
+    return "";
+}
+
+std::string PanelModel::settingsRowValue(int row) const {
+    auto minutes = [](unsigned m) { return m == 0 ? std::string("OFF") : std::to_string(m) + " MIN"; };
+    switch (static_cast<SettingsRow>(row)) {
+    case SettingsRow::Brightness: return std::to_string(settings_.brightness) + "%";
+    case SettingsRow::AutoDim: return minutes(settings_.dimAfterMin);
+    case SettingsRow::DimLevel: return std::to_string(settings_.dimLevel) + "%";
+    case SettingsRow::Sleep: return minutes(settings_.sleepAfterMin);
+    case SettingsRow::Flip: return settings_.flip ? "ON" : "OFF";
+    case SettingsRow::Encoder: return settings_.reverseEncoder ? "REVERSE" : "NORMAL";
+    case SettingsRow::Back: return "";
+    }
+    return "";
+}
+
+void PanelModel::stepSetting(int row, int delta) {
+    PanelSettings s = settings_;
+    switch (static_cast<SettingsRow>(row)) {
+    case SettingsRow::Brightness:
+        s.brightness = stepChoice(SettingChoices::kBrightness, std::size(SettingChoices::kBrightness),
+                                  s.brightness, delta);
+        break;
+    case SettingsRow::AutoDim:
+        s.dimAfterMin = stepChoice(SettingChoices::kDimAfter, std::size(SettingChoices::kDimAfter),
+                                   s.dimAfterMin, delta);
+        break;
+    case SettingsRow::DimLevel:
+        s.dimLevel = stepChoice(SettingChoices::kDimLevel, std::size(SettingChoices::kDimLevel),
+                                s.dimLevel, delta);
+        break;
+    case SettingsRow::Sleep:
+        s.sleepAfterMin = stepChoice(SettingChoices::kSleepAfter, std::size(SettingChoices::kSleepAfter),
+                                   s.sleepAfterMin, delta);
+        break;
+    case SettingsRow::Flip:
+    case SettingsRow::Encoder:
+    case SettingsRow::Back:
+        return;
+    }
+    if (s != settings_) {
+        settings_ = s;
+        ++settingsRevision_; // applied live while editing
+    }
+}
+
+void PanelModel::handleSettings(PanelAction action) {
+    if (settingsEditing_) {
+        switch (action) {
+        case PanelAction::Up:
+        case PanelAction::Right:
+            stepSetting(cursor_, +1);
+            break;
+        case PanelAction::Down:
+        case PanelAction::Left:
+            stepSetting(cursor_, -1);
+            break;
+        case PanelAction::Select: // confirm: persist
+            settingsEditing_ = false;
+            settingsSavePending_ = true;
+            break;
+        case PanelAction::Back: // cancel: restore the value at entry
+            settings_ = settingsEntry_;
+            ++settingsRevision_;
+            settingsEditing_ = false;
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+    switch (action) {
+    case PanelAction::Up: moveCursor(-1, kSettingsRowCount); break;
+    case PanelAction::Down: moveCursor(1, kSettingsRowCount); break;
+    case PanelAction::Select:
+    case PanelAction::Right:
+        switch (static_cast<SettingsRow>(cursor_)) {
+        case SettingsRow::Flip:
+            settings_.flip = !settings_.flip; // toggles take effect and persist at once
+            ++settingsRevision_;
+            settingsSavePending_ = true;
+            break;
+        case SettingsRow::Encoder:
+            settings_.reverseEncoder = !settings_.reverseEncoder;
+            ++settingsRevision_;
+            settingsSavePending_ = true;
+            break;
+        case SettingsRow::Back:
+            screen_ = PanelScreen::Home;
+            cursor_ = 0;
+            break;
+        default: // stepped value: enter edit mode
+            settingsEntry_ = settings_;
+            settingsEditing_ = true;
+            break;
+        }
+        break;
+    case PanelAction::Back:
+    case PanelAction::Left:
+        screen_ = PanelScreen::Home;
+        cursor_ = 0;
+        break;
+    default:
+        break;
+    }
+}
+
+void PanelModel::handleAction(PanelAction action) {
+    // Encoder rotation: optional direction reversal (a setting), then map to
+    // the button semantics. While a value is being edited rotation changes the
+    // value (Next = increase); everywhere else it moves the highlight.
+    if (action == PanelAction::Next || action == PanelAction::Prev) {
+        if (settings_.reverseEncoder)
+            action = action == PanelAction::Next ? PanelAction::Prev : PanelAction::Next;
+        const bool inEdit = editing_ || settingsEditing_;
+        if (action == PanelAction::Next) action = inEdit ? PanelAction::Up : PanelAction::Down;
+        else action = inEdit ? PanelAction::Down : PanelAction::Up;
+    }
+    // Settings do not depend on a live engine.
+    if (screen_ == PanelScreen::Settings) {
+        handleSettings(action);
+        return;
+    }
+    if (!engine_) return;
     if (editing_) {
         switch (action) {
         case PanelAction::Up:
@@ -222,6 +396,7 @@ void PanelModel::handleAction(PanelAction action) {
             applyEditValue();
             editing_ = false;
             break;
+        default: break; // Next/Prev are normalized before dispatch
         }
         return;
     }
@@ -229,25 +404,16 @@ void PanelModel::handleAction(PanelAction action) {
     switch (screen_) {
     case PanelScreen::Home:
         switch (action) {
-        case PanelAction::Select:
-        case PanelAction::Right:
-            screen_ = PanelScreen::Engine;
-            cursor_ = 0;
-            for (size_t i = 0; i < engineIds_.size(); ++i)
-                if (engineIds_[i] == currentEngineId()) cursor_ = static_cast<int>(i);
-            break;
         case PanelAction::Up:
-            screen_ = PanelScreen::Macros;
-            cursor_ = 0;
+        case PanelAction::Left:
+            menuCursor_ = (menuCursor_ + kHomeItemCount - 1) % kHomeItemCount;
             break;
         case PanelAction::Down:
-            screen_ = PanelScreen::Preset;
-            cursor_ = 0;
+        case PanelAction::Right:
+            menuCursor_ = (menuCursor_ + 1) % kHomeItemCount;
             break;
-        case PanelAction::Left:
-            screen_ = PanelScreen::Performance;
-            perfPage_ = 0;
-            confirmingReset_ = false;
+        case PanelAction::Select:
+            enterHomeItem(menuCursor_);
             break;
         default:
             break;
@@ -280,6 +446,7 @@ void PanelModel::handleAction(PanelAction action) {
                 cursor_ = 0;
             }
             break;
+        default: break; // Next/Prev are normalized before dispatch
         }
         break;
 
@@ -299,6 +466,7 @@ void PanelModel::handleAction(PanelAction action) {
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
+        default: break; // Next/Prev are normalized before dispatch
         }
         break;
 
@@ -317,8 +485,12 @@ void PanelModel::handleAction(PanelAction action) {
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
+        default: break; // Next/Prev are normalized before dispatch
         }
         break;
+
+    case PanelScreen::Settings:
+        break; // handled before the engine check
 
     case PanelScreen::Macros:
         switch (action) {
@@ -337,6 +509,7 @@ void PanelModel::handleAction(PanelAction action) {
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
+        default: break; // Next/Prev are normalized before dispatch
         }
         break;
     }
@@ -362,8 +535,8 @@ std::vector<std::string> PanelModel::renderLines() const {
         }
         put(4, midiActivity_ ? "MIDI *" : "MIDI -");
         put(5, audioStatusText(telemetry_)); // AUDIO OK / WAIT HOST / OFFLINE / XRUN
-        put(6, "sel:eng up:mac");
-        put(7, "dn:prs l:perf");
+        put(6, std::string("> ") + homeItemName(menuCursor_));
+        put(7, "turn=move push=ok");
         break;
     case PanelScreen::Engine: {
         // 6-row viewport that keeps the cursor visible (11 engines now).
@@ -412,6 +585,18 @@ std::vector<std::string> PanelModel::renderLines() const {
         }
         if (editing_) put(7, "edit ^v sel ok esc");
         break;
+    case PanelScreen::Settings: {
+        const int top = listTop(cursor_, kSettingsRowCount);
+        put(0, "SETTINGS");
+        for (int i = 0; i < 6 && top + i < kSettingsRowCount; ++i) {
+            const int idx = top + i;
+            std::string row = (idx == cursor_ ? (settingsEditing_ ? "*" : ">") : " ") + settingsRowName(idx);
+            const std::string v = settingsRowValue(idx);
+            while (row.size() + v.size() < 16) row += ' ';
+            put(1 + i, row + v);
+        }
+        break;
+    }
     case PanelScreen::Performance: {
         const PanelTelemetry& t = telemetry_;
         if (perfPage_ == 0) {

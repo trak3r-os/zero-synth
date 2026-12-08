@@ -5,6 +5,7 @@
 // panel keeps working headless.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -43,9 +44,28 @@ public:
     bool flush();
     void closeI2c();
 
+    // Panel controls. The values are remembered so they survive (re)opening
+    // the bus, and they are tracked even headless, which keeps the logic that
+    // drives them testable. Each call talks to the controller only when the
+    // value actually changed.
+    void setContrast(std::uint8_t value);  // 0x81 command, 0..255
+    void setPower(bool on);                // display on/off (0xAF / 0xAE); RAM is kept
+    void setFlip(bool flipped);            // rotate the picture 180 degrees
+    std::uint8_t contrast() const { return contrast_; }
+    bool powered() const { return powered_; }
+    bool flipped() const { return flipped_; }
+    unsigned commandErrors() const { return commandErrors_; } // failed I2C command writes
+
 private:
+    bool sendCommands(const std::uint8_t* cmds, std::size_t n);
+    void applyState(); // push contrast / orientation / power after the init sequence
+
     std::vector<std::uint8_t> fb_; // 128x64/8 = 1024 bytes, page-major
     int i2cFd_ = -1;
+    std::uint8_t contrast_ = 0xCF;
+    bool powered_ = true;
+    bool flipped_ = false;
+    unsigned commandErrors_ = 0;
 };
 
 } // namespace zero::ui

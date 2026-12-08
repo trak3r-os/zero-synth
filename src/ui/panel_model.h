@@ -3,13 +3,15 @@
 // keyboard-driven simulator (tools/panel_sim). Two physical layouts map to
 // the same actions: EC11 encoder + push, or five buttons. See docs/PANEL.md.
 //
-// Screens: Home -> Engine / Preset / Macros. The model owns the live engine
+// Screens: Home is a menu (rotate to highlight, press to enter) leading to
+// Engine / Preset / Macros / Performance / Settings. The model owns the live engine
 // instance so an engine or preset switch publishes descriptors and values
 // together (queued edits from the previous engine cannot hit reused IDs).
 #pragma once
 
 #include "core/engine.h"
 #include "core/engine_registry.h"
+#include "ui/panel_settings.h"
 #include "ui/panel_telemetry.h"
 
 #include <functional>
@@ -19,9 +21,21 @@
 
 namespace zero::ui {
 
-enum class PanelScreen : std::uint8_t { Home, Engine, Preset, Macros, Performance };
+enum class PanelScreen : std::uint8_t { Home, Engine, Preset, Macros, Performance, Settings };
 
-enum class PanelAction : std::uint8_t { Up, Down, Left, Right, Select, Back };
+// Up/Down/Left/Right come from the five-button layout. Next/Prev are the
+// encoder rotation (clockwise = Next): "next item" in lists and menus,
+// "increase" while a value is being edited. Select = push, Back = long push.
+enum class PanelAction : std::uint8_t { Up, Down, Left, Right, Select, Back, Next, Prev };
+
+// Home menu entries, in display order.
+enum class HomeItem : std::uint8_t { Engine, Preset, Macros, Performance, Settings };
+constexpr int kHomeItemCount = 5;
+const char* homeItemName(int index);
+
+// Rows of the Settings screen, in display order.
+enum class SettingsRow : std::uint8_t { Brightness, AutoDim, DimLevel, Sleep, Flip, Encoder, Back };
+constexpr int kSettingsRowCount = 7;
 
 // A panel-originated engine write. Hosts that render audio on a dedicated
 // worker install a command sink so these are applied on the same command
@@ -97,6 +111,21 @@ public:
     PanelScreen screen() const { return screen_; }
     int cursor() const { return cursor_; }
     bool editing() const { return editing_; }
+    int menuIndex() const { return menuCursor_; } // highlighted Home entry
+
+    // Settings. Changes apply live (revision bumps); the host persists them
+    // when a commit flag is raised (an edit confirmed with a press).
+    const PanelSettings& settings() const { return settings_; }
+    void setSettings(const PanelSettings& s) { settings_ = sanitize(s); ++settingsRevision_; }
+    std::uint32_t settingsRevision() const { return settingsRevision_; }
+    bool consumeSettingsSave() {
+        bool r = settingsSavePending_;
+        settingsSavePending_ = false;
+        return r;
+    }
+    bool settingsEditing() const { return settingsEditing_; }
+    static std::string settingsRowName(int row);
+    std::string settingsRowValue(int row) const;
 
     // Text frame for a 16x8 character grid (128x64 with an 8x8 font).
     std::vector<std::string> renderLines() const;
@@ -115,6 +144,7 @@ private:
 
     PanelScreen screen_ = PanelScreen::Home;
     int cursor_ = 0;          // row cursor within the current screen
+    int menuCursor_ = 0;      // highlighted Home menu entry (kept across visits)
     bool editing_ = false;    // editing a macro value
     float editEntryValue_ = 0.0f; // value at edit entry, restored on Back
 
@@ -128,6 +158,15 @@ private:
     bool confirmingReset_ = false;
     bool resetPending_ = false;
 
+    PanelSettings settings_;
+    PanelSettings settingsEntry_;       // value at settings-edit entry (restored on Back)
+    std::uint32_t settingsRevision_ = 1;
+    bool settingsEditing_ = false;
+    bool settingsSavePending_ = false;
+
+    void enterHomeItem(int item);
+    void handleSettings(PanelAction action);
+    void stepSetting(int row, int delta);
     void rebuildMacros();
     void moveCursor(int delta, int count);
     void applyEditValue();

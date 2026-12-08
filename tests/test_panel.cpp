@@ -17,6 +17,13 @@ using namespace zero::ui;
 #define ZERO_PRESETS_DIR "presets"
 #endif
 
+// Home is a menu: rotate (Down) until the entry is highlighted, then push.
+static void openMenu(PanelModel& p, HomeItem item) {
+    for (int i = 0; i < kHomeItemCount && p.menuIndex() != static_cast<int>(item); ++i)
+        p.handleAction(PanelAction::Down);
+    p.handleAction(PanelAction::Select);
+}
+
 ZERO_TEST(Panel, StartsOnHomeWithFirstEngine) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
@@ -68,7 +75,7 @@ ZERO_TEST(Panel, MacroEditSelectAndBackRestores) {
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.selectEngine("westcoast");
     // Home -> Up -> Macros screen.
-    p.handleAction(PanelAction::Up);
+    openMenu(p, HomeItem::Macros);
     ZERO_CHECK(p.screen() == PanelScreen::Macros);
     float entry = p.macroValue(0);
     p.handleAction(PanelAction::Select); // enter edit
@@ -98,7 +105,7 @@ ZERO_TEST(Panel, NavigationRoundTrip) {
     p.handleAction(PanelAction::Select); // pick 3rd engine
     ZERO_CHECK(p.screen() == PanelScreen::Home);
     ZERO_CHECK(p.currentEngineId() == "fm");
-    p.handleAction(PanelAction::Down); // Home -> Preset
+    openMenu(p, HomeItem::Preset);
     ZERO_CHECK(p.screen() == PanelScreen::Preset);
     p.handleAction(PanelAction::Back);
     ZERO_CHECK(p.screen() == PanelScreen::Home);
@@ -138,7 +145,7 @@ ZERO_TEST(Panel, MacroScreenRenderShowsNamesAndBars) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.selectEngine("digital");
-    p.handleAction(PanelAction::Up);
+    openMenu(p, HomeItem::Macros);
     auto lines = p.renderLines();
     ZERO_CHECK(lines[1].find("VOWEL") != std::string::npos);
     ZERO_CHECK(lines[1].find('[') != std::string::npos);
@@ -169,7 +176,7 @@ ZERO_TEST(Panel, CommandSinkRoutesWritesThroughHostPath) {
 
     // Macro edit: Home -> Up (Macros) -> Select (edit) -> 10x Up -> Select.
     float entry = p.macroValue(0);
-    p.handleAction(PanelAction::Up);
+    openMenu(p, HomeItem::Macros);
     p.handleAction(PanelAction::Select);
     for (int i = 0; i < 10; ++i) p.handleAction(PanelAction::Up);
     p.handleAction(PanelAction::Select);
@@ -206,7 +213,7 @@ ZERO_TEST(Panel, PerformanceScreenMatchesHandoffFrame) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.setTelemetry(scriptedTelemetry(2));
-    p.handleAction(PanelAction::Left); // Home -> Performance (one selection away)
+    openMenu(p, HomeItem::Performance);
     ZERO_CHECK(p.screen() == PanelScreen::Performance);
     auto lines = p.renderLines();
     ZERO_CHECK(lines.size() == 8);
@@ -231,7 +238,7 @@ ZERO_TEST(Panel, ScriptedTelemetryScenariosFitGridAndShowCues) {
         ZERO_CHECK(home.size() == 8);
         for (const auto& l : home) ZERO_CHECK(l.size() <= 16);
         // Performance overview and details pages both fit 16x8.
-        p.handleAction(PanelAction::Left);
+        openMenu(p, HomeItem::Performance);
         ZERO_CHECK(p.screen() == PanelScreen::Performance);
         auto overview = p.renderLines();
         ZERO_CHECK(overview.size() == 8);
@@ -298,7 +305,7 @@ ZERO_TEST(Panel, PerformanceResetNeedsConfirmation) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.setTelemetry(scriptedTelemetry(5)); // xrun scenario: counters set
-    p.handleAction(PanelAction::Left);     // Home -> Performance overview
+    openMenu(p, HomeItem::Performance);
     p.handleAction(PanelAction::Select);   // SELECT DETAILS -> details page
     ZERO_CHECK(p.performancePage() == 1);
     auto details = p.renderLines();
@@ -319,4 +326,98 @@ ZERO_TEST(Panel, PerformanceResetNeedsConfirmation) {
     auto overview = p.renderLines();
     ZERO_CHECK(overview[5].find("0") != std::string::npos); // XRUNS 0
     ZERO_CHECK(overview[6].find("0") != std::string::npos); // LATE 0
+}
+
+ZERO_TEST(Panel, EncoderRotationMovesHomeHighlightAndPushEnters) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(p.menuIndex() == 0);
+    p.handleAction(PanelAction::Next); // clockwise: highlight moves, screen stays
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.menuIndex() == 1);
+    p.handleAction(PanelAction::Prev);
+    p.handleAction(PanelAction::Prev); // wraps around
+    ZERO_CHECK(p.menuIndex() == kHomeItemCount - 1);
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(p.screen() == PanelScreen::Settings);
+    p.handleAction(PanelAction::Back); // long push returns
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.menuIndex() == kHomeItemCount - 1); // highlight is remembered
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines[6].find("SETTINGS") != std::string::npos);
+}
+
+ZERO_TEST(Panel, RotationChangesValueWhileEditingNotTheCursor) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.selectEngine("westcoast");
+    openMenu(p, HomeItem::Macros);
+    const float entry = p.macroValue(0);
+    p.handleAction(PanelAction::Select); // edit
+    for (int i = 0; i < 5; ++i) p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.editValue() > entry + 0.05f); // clockwise increases
+    ZERO_CHECK(p.cursor() == 0);
+    for (int i = 0; i < 5; ++i) p.handleAction(PanelAction::Prev);
+    ZERO_CHECK_NEAR(p.editValue(), entry, 1e-5f);
+}
+
+ZERO_TEST(Panel, SettingsEditAppliesLiveCommitsAndCancelRestores) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    openMenu(p, HomeItem::Settings);
+    ZERO_CHECK(p.screen() == PanelScreen::Settings);
+    const auto rev0 = p.settingsRevision();
+    ZERO_CHECK(p.settings().brightness == 80);
+    p.handleAction(PanelAction::Select); // row 0 = BRIGHTNESS: enter edit
+    ZERO_CHECK(p.settingsEditing());
+    p.handleAction(PanelAction::Prev);
+    p.handleAction(PanelAction::Prev);
+    ZERO_CHECK(p.settings().brightness == 60);
+    ZERO_CHECK(p.settingsRevision() > rev0);      // live
+    ZERO_CHECK(!p.consumeSettingsSave());          // not persisted until confirmed
+    p.handleAction(PanelAction::Back);             // cancel
+    ZERO_CHECK(p.settings().brightness == 80);
+    ZERO_CHECK(!p.settingsEditing());
+    p.handleAction(PanelAction::Select);
+    p.handleAction(PanelAction::Next);
+    p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.settings().brightness == 100);   // clamped at the end
+    p.handleAction(PanelAction::Select);           // confirm
+    ZERO_CHECK(p.consumeSettingsSave());
+    ZERO_CHECK(!p.consumeSettingsSave());          // one-shot
+    // Move to FLIP (row 4) and toggle with a single push.
+    for (int i = 0; i < 4; ++i) p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::Flip));
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(p.settings().flip);
+    ZERO_CHECK(p.consumeSettingsSave());
+    // BACK row leaves the screen.
+    for (int i = 0; i < 2; ++i) p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::Back));
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+}
+
+ZERO_TEST(Panel, ReverseEncoderSettingSwapsRotationOnly) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    PanelSettings s = p.settings();
+    s.reverseEncoder = true;
+    p.setSettings(s);
+    p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.menuIndex() == kHomeItemCount - 1); // clockwise now moves backwards
+    p.handleAction(PanelAction::Down);               // buttons are not affected
+    ZERO_CHECK(p.menuIndex() == 0);
+}
+
+ZERO_TEST(Panel, SettingsScreenRendersAndWorksWithoutEngine) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    openMenu(p, HomeItem::Settings);
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines.size() == 8);
+    ZERO_CHECK(lines[0].find("SETTINGS") == 0);
+    ZERO_CHECK(lines[1].find("BRIGHTNESS") != std::string::npos);
+    ZERO_CHECK(lines[1].find("80%") != std::string::npos);
+    for (const auto& l : lines) ZERO_CHECK(l.size() <= 16);
 }

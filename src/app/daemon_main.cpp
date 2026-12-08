@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -153,8 +154,18 @@ int main(int argc, char** argv) {
     std::unique_ptr<ui::PanelWorker> panelWorker;
     if (usePanel && gpioInput.start() && oled.openI2c(1, 0x3C)) {
         panelWorker = std::make_unique<ui::PanelWorker>(panel, gpioInput, oled);
+        // Brightness / auto-dim / flip / encoder direction persist across
+        // restarts: systemd's StateDirectory when present, else $HOME.
+        std::string settingsPath;
+        if (const char* state = std::getenv("STATE_DIRECTORY"); state && *state) {
+            settingsPath = std::string(state) + "/panel.conf";
+        } else if (const char* home = std::getenv("HOME"); home && *home) {
+            settingsPath = std::string(home) + "/.zero-os-panel.conf";
+        }
+        panelWorker->setSettingsPath(settingsPath);
         panelWorker->start();
-        std::printf("[zero-os] local panel running (OLED 0x3C on i2c-1, encoder GPIO4/14/17)\n");
+        std::printf("[zero-os] local panel running (OLED 0x3C on i2c-1, encoder GPIO4/14/17, settings %s)\n",
+                    settingsPath.empty() ? "not persisted" : settingsPath.c_str());
     } else if (usePanel) {
         std::printf("[zero-os] --panel requested but GPIO/I2C unavailable; headless\n");
     }

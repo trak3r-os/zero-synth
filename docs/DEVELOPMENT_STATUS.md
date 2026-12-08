@@ -21,6 +21,30 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
 | dwc2 runtime role switch (ID pin, no reboot) | **cannot be shown — hardware-pending; automatic mode NOT implemented** | repo ships no config.txt overlays; dev host has no `/sys/class/usb_role` or dwc2 (`zero-usb-diag`: `otg_role unknown`, `dwc2_dr_mode unknown`). Explicit profile + reboot remains the only mode |
 | ARMv6 hard-float rebuild of the new code | **not run — hardware-pending** | new code is plain C++17 (std::filesystem, no NEON/ARMv7+); must be re-verified with the ARMv6 toolchain (`readelf -A`) on the Pi |
 
+## 2026-12-08 (later) — encoder fix, menu navigation, Settings screen
+
+- **Cause analysis (code + real captured edges).** The knob produced valid
+  quadrature on the Pi: 57 kernel edge events (service stopped) replay through
+  `QuadratureDecoder` as 13 detents, 7 one way and 6 the other. The faults were
+  in the application layer: inverted KEY polarity, rotation mapped to Up/Down
+  (which jumps between screens on Home), and the GPIO request failing silently
+  inside the poll thread. All three fixed; see [PANEL.md](PANEL.md).
+- **New:** Home menu (rotate/push/hold), Settings screen (brightness,
+  auto-dim, dim level, sleep at minimum brightness, flip, encoder direction) with persistence,
+  SSD1306 contrast/power/flip commands, idle timer in `PanelWorker`.
+- **Evidence.** Host: 31/31 ctest suites pass (x86_64) on the working tree and
+  on a clean HEAD-plus-these-changes snapshot. Pi Zero (ARMv6, native build
+  with the generated Makefile): the 32 Panel/PanelHw cases pass on the board
+  (`zero_tests --filter Panel`). The new daemon is installed and running
+  with `--panel`; the journal shows no GPIO error and `/sys/kernel/debug/gpio`
+  shows GPIO4/14/17 held by `zero-os-panel`.
+- **Not verified.** Real knob turns and pushes driving the menu (needs hands on
+  the unit), the contrast/off/flip I2C commands on the physical SSD1306, the
+  dim and off timers on real time (unit tests use an injected clock), and
+  settings persistence on the board. The other 186 `zero_tests` cases were not
+  run on the board in this step. MIDI activity does not reset the idle timer,
+  and the home MIDI lamp is still not fed by the daemon.
+
 ## 2026-12-08 — Pi Zero service check, ALSA backend fix, OLED screenshots
 
 Executed in this session against the Pi Zero Rev 1.3 (BCM2835) over USB

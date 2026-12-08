@@ -10,9 +10,11 @@ The next navigation and telemetry pass is specified in the
 
 ## Screens and actions
 
-- **Home**: engine, preset, voices used/available, MIDI activity and an audio
-  status cue (`AUDIO OK` / `WAIT HOST` / `OFFLINE` / `XRUN`). Select → Engine,
-  Up → Macros, Down → Preset, Left → Performance.
+- **Home**: a dashboard (engine, preset, voices used/available, output meter,
+  MIDI lamp, audio status chip) with a **menu selector** along the bottom.
+  Rotate to highlight `ENGINE`, `PRESET`, `MACROS`, `PERF` or `SETTINGS`
+  (wraps around, position dots show where you are); push to enter. The
+  highlighted entry is remembered when you come back.
 - **Engine**: list of registered engines (sine, westcoast, fm, digital).
   Select switches engine at once; descriptors + macro list are republished
   together so stale edits cannot hit reused IDs.
@@ -20,28 +22,50 @@ The next navigation and telemetry pass is specified in the
   Select loads and applies them (unknown IDs ignored).
 - **Macros** (Quick controls): the four macros (stable parameter IDs 21..24)
   with real names (FOLD/RATIO/STRIKE/DECAY etc.), a value bar and real
-  value+unit. Select enters edit, Up/Down step 0.02, Select confirms, Back
-  restores the value at edit entry.
+  value+unit. Push enters edit, rotation steps the value by 0.02 (clockwise =
+  up), push confirms, long push restores the value at edit entry.
 - **Performance**: overview page (`VOICES`, `RENDER`, `WORST`, `PEAK`,
   `XRUNS`, `LATE`, `SELECT DETAILS`) and a details page (rate, period, clips,
   event drops, generation, `RESET COUNTERS` with a confirmation prompt).
-  Turn changes pages, Select enters the focused action, Back returns.
+  Turn changes pages, push enters the focused action, long push returns.
   All values come from the published `PanelTelemetry` snapshot
   (`src/ui/panel_telemetry.h`), never from a live engine pointer; `!` marks
   xruns and `*` a stale snapshot. The worker redraws whenever the telemetry
   generation changes.
+
+- **Settings**: `BRIGHTNESS` (10-100 %), `AUTO DIM` (off / 1-30 min idle),
+  `DIM LEVEL` (5-50 %), `SLEEP` (off / 5-120 min idle: drops to minimum brightness), `FLIP` (rotate the
+  picture 180 degrees), `ENCODER` (normal / reverse rotation) and `BACK`.
+  Rotate to move the highlight, push on a stepped value to edit it (`< 80% >`):
+  rotation changes it **live** on the OLED, push confirms and saves, long push
+  cancels and restores the old value. `FLIP` and `ENCODER` toggle with one push.
+  Defaults: 80 %, dim after 2 min to 10 %, minimum brightness after 10 min.
+
+  The idle timer is reset by any encoder or key activity. The panel is **never
+  switched off**: the deepest stage is contrast 0 (still faintly readable), and
+  any input restores the full brightness and is handled normally. Stage changes
+  and failed OLED command writes are printed to the journal. Settings are stored as `key=value` text in
+  `$STATE_DIRECTORY/panel.conf` (`/var/lib/zero-os/panel.conf` under systemd),
+  else `~/.zero-os-panel.conf`, written atomically and only when a change is
+  confirmed. MIDI traffic does not count as activity yet (the MIDI lamp is not
+  wired to the host's MIDI path either).
 
 Actions come from the confirmed control on this unit — an EC11 encoder with
 push key (see `docs/PINOUT.md`):
 
 | Action | EC11 (confirmed wiring) |
 | --- | --- |
-| Up / Down | rotate — CLK GPIO4 (pin 7), DT GPIO14 (pin 8) |
+| Next / Prev | rotate — CLK GPIO4 (pin 7), DT GPIO14 (pin 8); clockwise = Next |
 | Select | short press of KEY — GPIO17 (pin 11) |
 | Back | long press (>= 600 ms) of KEY — GPIO17 (pin 11) |
 
+Next/Prev mean "next item" in menus and lists and "increase" while a value is
+being edited. The five-button layout keeps Up/Down/Left/Right (Up/Down move
+the highlight like Prev/Next, Left/Right act as Back/Select inside screens).
+If the knob turns the wrong way for your wiring, flip `ENCODER` in Settings.
+
 GPIO numbers are BCM; physical pins in parentheses. Lines are active-low
-with internal pull-ups. The quadrature decoder (`QuadratureDecoder`) emits
+with internal pull-ups (the key reads LOW while pressed). The quadrature decoder (`QuadratureDecoder`) emits
 one logical detent per full cycle and ignores bounce; the key debouncer
 (`KeyDebouncer`) maps short press to Select and long hold to Back only (no
 Select on release). Both are pure logic, unit-tested in `suite_panel_hw`;
@@ -57,7 +81,9 @@ a 16x8 character grid (`PanelModel::renderLines()`); `Ssd1306Display` maps
 it to the 128x64 framebuffer with the project's own 5x7 font
 (`src/ui/ssd1306.cpp`) and `flush()` pushes pages over I2C on the UI worker
 thread (`PanelWorker`). An absent or slow display returns false from
-`flush()` and never blocks MIDI or audio.
+`flush()` and never blocks MIDI or audio. Contrast (`0x81`), display on/off
+(`0xAE`/`0xAF`) and 180-degree flip (`0xA0/0xC0` vs `0xA1/0xC8`) are sent only
+when the value changes.
 
 ## Tracker access (same macros, other transport)
 
@@ -80,8 +106,8 @@ Confirmed wiring on the bench unit (see `docs/PINOUT.md`): OLED SSD1306 at
 DT GPIO14/pin8, KEY GPIO17/pin11. Run `zero-os-daemon --panel ...` on the Pi.
 
 1. Boot with `--panel`; confirm the Home screen on the OLED shows engine,
-   preset and MIDI activity while a Tracker phrase plays (encoder turn
-   moves the cursor, short press selects, long press goes back).
+   preset and MIDI activity while a Tracker phrase plays (turning moves the
+   menu highlight, short press enters, long press goes back).
 2. Navigate Engine → westcoast → Preset → Bongo Sync; play notes from the
    Tracker and confirm the four macros on screen respond to CC 21..24.
 3. Edit FOLD with the encoder during a sustained note: no clicks (10 ms
@@ -121,3 +147,23 @@ Checked after the reboot: `/dev/i2c-1` exists, an I2C scan of bus 1 finds
 GPIO14 and GPIO17 held by `zero-os-panel` as inputs at level high. Not checked:
 what the OLED actually displays and whether turning the encoder moves the
 cursor (no camera, no hands on the knob).
+
+## Encoder fix and Settings screen (2026-12-08)
+
+The first on-board test of the encoder showed an OLED picture but no response
+to the knob. Two causes were found in the code, plus one UX problem:
+
+1. `GpioPanelInput` passed the raw KEY level to the debouncer, which treats
+   "true" as pressed — but the key is active-low, so the push was inverted
+   (it read as held at rest). It now feeds `!level`.
+2. Rotation was mapped to Up/Down, which on Home *jumped between screens*
+   instead of moving a highlight, so turning looked like nothing happened.
+   Rotation is now `Next`/`Prev`; Home is a highlight-and-push menu.
+3. The GPIO line request ran inside the poll thread, so a failure left a
+   "running" panel that never saw an edge. The request now happens in
+   `start()` and a failure is reported (and printed).
+
+Edges captured from the real knob on the Pi (service stopped, kernel edge
+events) were replayed through `QuadratureDecoder`: 13 detents (7 one way, 6
+the other) from 57 edges, so the decoder was not at fault. That sequence is now
+a unit test (`PanelHw.DecoderMatchesEdgesCapturedFromTheRealEncoder`).

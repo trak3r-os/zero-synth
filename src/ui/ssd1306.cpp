@@ -195,7 +195,50 @@ bool Ssd1306Display::openI2c(unsigned int bus, std::uint8_t address) {
         closeI2c();
         return false;
     }
+    applyState();
     return true;
+}
+
+bool Ssd1306Display::sendCommands(const std::uint8_t* cmds, std::size_t n) {
+    if (i2cFd_ < 0 || n == 0 || n > 8) return false;
+    std::uint8_t buf[9] = {0x00}; // control byte: command stream
+    std::memcpy(buf + 1, cmds, n);
+    if (::write(i2cFd_, buf, 1 + n) == static_cast<ssize_t>(1 + n)) return true;
+    ++commandErrors_;
+    return false;
+}
+
+void Ssd1306Display::applyState() {
+    // Orientation: A1/C8 is the normal mounting, A0/C0 rotates 180 degrees.
+    const std::uint8_t orient[] = {static_cast<std::uint8_t>(flipped_ ? 0xA0 : 0xA1),
+                                   static_cast<std::uint8_t>(flipped_ ? 0xC0 : 0xC8)};
+    sendCommands(orient, sizeof(orient));
+    const std::uint8_t contrast[] = {0x81, contrast_};
+    sendCommands(contrast, sizeof(contrast));
+    const std::uint8_t power[] = {static_cast<std::uint8_t>(powered_ ? 0xAF : 0xAE)};
+    sendCommands(power, sizeof(power));
+}
+
+void Ssd1306Display::setContrast(std::uint8_t value) {
+    if (value == contrast_) return;
+    contrast_ = value;
+    const std::uint8_t cmd[] = {0x81, value};
+    sendCommands(cmd, sizeof(cmd));
+}
+
+void Ssd1306Display::setPower(bool on) {
+    if (on == powered_) return;
+    powered_ = on;
+    const std::uint8_t cmd[] = {static_cast<std::uint8_t>(on ? 0xAF : 0xAE)};
+    sendCommands(cmd, sizeof(cmd));
+}
+
+void Ssd1306Display::setFlip(bool flipped) {
+    if (flipped == flipped_) return;
+    flipped_ = flipped;
+    const std::uint8_t cmd[] = {static_cast<std::uint8_t>(flipped ? 0xA0 : 0xA1),
+                                static_cast<std::uint8_t>(flipped ? 0xC0 : 0xC8)};
+    sendCommands(cmd, sizeof(cmd));
 }
 
 bool Ssd1306Display::flush() {
@@ -222,6 +265,11 @@ void Ssd1306Display::closeI2c() {
 bool Ssd1306Display::openI2c(unsigned int, std::uint8_t) { return false; }
 bool Ssd1306Display::flush() { return false; }
 void Ssd1306Display::closeI2c() {}
+bool Ssd1306Display::sendCommands(const std::uint8_t*, std::size_t) { return false; }
+void Ssd1306Display::applyState() {}
+void Ssd1306Display::setContrast(std::uint8_t value) { contrast_ = value; }
+void Ssd1306Display::setPower(bool on) { powered_ = on; }
+void Ssd1306Display::setFlip(bool flipped) { flipped_ = flipped; }
 #endif
 
 } // namespace zero::ui

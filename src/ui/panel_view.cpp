@@ -40,17 +40,6 @@ void segments(Ssd1306Display& d, int x, int y, int w, int h, unsigned active, un
     }
 }
 
-// Footer hint: a small arrow (or dot for "select") followed by a label.
-void hint(Ssd1306Display& d, int x, char dir, const char* label) {
-    switch (dir) {
-    case '<': for (int i = 0; i < 3; ++i) d.fillRect(x + i, 60 - i, 1, 1 + 2 * i, true); break;
-    case '^': for (int i = 0; i < 3; ++i) d.fillRect(x + 2 - i, 59 + i, 2 * i + 1, 1, true); break;
-    case 'v': for (int i = 0; i < 3; ++i) d.fillRect(x + i, 59 + i, 5 - 2 * i, 1, true); break;
-    default: d.fillRect(x + 1, 58, 3, 5, true); d.fillRect(x, 59, 5, 3, true); break;
-    }
-    d.drawTextScaled(x + 8, kFooterY, label, 1, true);
-}
-
 std::string statusChip(const PanelTelemetry& t) {
     const std::string s = audioStatusText(t);
     if (s == "AUDIO OK") return "OK";
@@ -67,7 +56,7 @@ float peakFraction(const PanelTelemetry& t) {
 void list(Ssd1306Display& d, const std::string& title, const std::vector<std::string>& items, int cursor) {
     const int rows = 5, pitch = 10;
     const int n = static_cast<int>(items.size());
-    char count[16];
+    char count[24];
     std::snprintf(count, sizeof(count), "%d/%d", n == 0 ? 0 : cursor + 1, n);
     header(d, title, count);
     if (n == 0) { d.drawTextScaled(4, 30, "(NONE)"); return; }
@@ -109,10 +98,19 @@ void home(const PanelModel& m, Ssd1306Display& d) {
     d.drawTextScaled(2, 48, "OUT", 1, true);
     meter(d, 26, 47, 98, 7, peakFraction(t));
 
-    hint(d, 1, '<', "PERF");
-    hint(d, 35, '^', "MAC");
-    hint(d, 65, 'v', "PRS");
-    hint(d, 95, 'o', "ENG");
+    // Menu selector: rotate to change the highlighted entry, push to enter.
+    d.fillRect(0, 55, kW, 9, true);
+    const std::string item = homeItemName(m.menuIndex());
+    const int tw = Ssd1306Display::textWidth(item);
+    d.drawTextScaled((kW - tw) / 2, kFooterY, item, 1, false);
+    d.drawTextScaled(4, kFooterY, "<", 1, false);
+    d.drawTextScaled(kW - 4 - 5, kFooterY, ">", 1, false);
+    // Position dots, one per entry.
+    for (int i = 0; i < kHomeItemCount; ++i) {
+        const int x = 14 + i * 4;
+        if (i == m.menuIndex()) d.fillRect(x, 58, 3, 3, false);
+        else d.setPixel(static_cast<unsigned>(x + 1), 59, false);
+    }
 }
 
 void macros(const PanelModel& m, Ssd1306Display& d) {
@@ -132,7 +130,7 @@ void macros(const PanelModel& m, Ssd1306Display& d) {
         std::snprintf(pct, sizeof(pct), "%d", static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 100.0f)));
         d.drawTextScaled(108, y, pct, 1, true);
     }
-    d.drawTextScaled(2, kFooterY, m.editing() ? "TURN:SET  SEL:OK" : "SEL:EDIT  BACK", 1, true);
+    d.drawTextScaled(2, kFooterY, m.editing() ? "TURN:SET PUSH:OK" : "PUSH:EDIT HOLD:BACK", 1, true);
 }
 
 void chip(Ssd1306Display& d, int x, int y, const std::string& label, unsigned value) {
@@ -162,7 +160,7 @@ void performance(const PanelModel& m, Ssd1306Display& d) {
         chip(d, 2, 46, "XRUN", t.xruns);
         chip(d, 44, 46, "LATE", t.lateBlocks);
         chip(d, 86, 46, "CLIP", t.clips);
-        d.drawTextScaled(2, kFooterY, "SEL:DETAILS", 1, true);
+        d.drawTextScaled(2, kFooterY, "PUSH:DETAILS", 1, true);
     } else {
         header(d, "PERF DETAILS", t.stale ? "STALE" : "");
         if (!t.valid) { d.drawTextScaled(10, 28, "WAIT HOST", 2); return; }
@@ -180,11 +178,35 @@ void performance(const PanelModel& m, Ssd1306Display& d) {
         }
         if (m.resetConfirming()) {
             d.fillRect(0, kFooterY - 2, kW, 9, true);
-            d.drawTextScaled(3, kFooterY, "RESET? SEL=YES BACK=NO", 1, false);
+            d.drawTextScaled(3, kFooterY, "RESET? PUSH=YES HOLD=NO", 1, false);
         } else {
-            d.drawTextScaled(2, kFooterY, "SEL:RESET COUNTERS", 1, true);
+            d.drawTextScaled(2, kFooterY, "PUSH:RESET COUNTERS", 1, true);
         }
     }
+}
+
+void settings(const PanelModel& m, Ssd1306Display& d) {
+    const int rows = 5, pitch = 10, n = kSettingsRowCount;
+    char count[24];
+    std::snprintf(count, sizeof(count), "%d/%d", m.cursor() + 1, n);
+    header(d, "SETTINGS", count);
+    const int cursor = m.cursor();
+    const int top = std::clamp(cursor - (rows - 1), 0, n - rows);
+    for (int i = 0; i < rows && top + i < n; ++i) {
+        const int idx = top + i, y = kBodyTop + 1 + i * pitch;
+        const bool sel = idx == cursor;
+        const bool edit = sel && m.settingsEditing();
+        if (sel) d.fillRect(0, y - 1, 122, 9, true);
+        d.drawTextScaled(4, y, PanelModel::settingsRowName(idx), 1, !sel);
+        std::string v = m.settingsRowValue(idx);
+        if (edit) v = "< " + v + " >"; // rotate to change, push to confirm
+        const int vx = 118 - Ssd1306Display::textWidth(v);
+        d.drawTextScaled(vx, y, v, 1, !sel);
+    }
+    for (int y = kBodyTop; y < 63; y += 2) d.setPixel(126, static_cast<unsigned>(y), true);
+    const int track = 50, thumb = std::max(5, track * rows / n);
+    const int ty = kBodyTop + (track - thumb) * top / std::max(1, n - rows);
+    d.fillRect(125, ty, 3, thumb, true);
 }
 
 } // namespace
@@ -197,6 +219,7 @@ void drawPanel(const PanelModel& model, Ssd1306Display& display) {
     case PanelScreen::Preset: list(display, "PRESET", model.presetNames(), model.cursor()); break;
     case PanelScreen::Macros: macros(model, display); break;
     case PanelScreen::Performance: performance(model, display); break;
+    case PanelScreen::Settings: settings(model, display); break;
     }
 }
 

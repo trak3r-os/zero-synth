@@ -27,6 +27,8 @@ public:
     // Returns -1, 0 or +1 for one detent step.
     int feed(bool clk, bool dt);
     void reset() { state_ = 3; acc_ = 0; } // idle with pull-ups: clk=dt=1
+    // Adopt the levels the knob currently rests at (no step emitted).
+    void sync(bool clk, bool dt) { state_ = static_cast<std::uint8_t>((clk ? 2 : 0) | (dt ? 1 : 0)); acc_ = 0; }
 
 private:
     std::uint8_t state_ = 3; // last (clk<<1 | dt) sample; 3 = both high (idle)

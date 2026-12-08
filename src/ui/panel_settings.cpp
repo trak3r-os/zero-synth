@@ -1,0 +1,102 @@
+#include "ui/panel_settings.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace zero::ui {
+
+
+std::uint8_t stepChoice(const std::uint8_t* table, unsigned count, std::uint8_t value, int delta) {
+    if (count == 0) return value;
+    // Index of the entry nearest to the current value.
+    unsigned best = 0;
+    int bestDist = 1 << 30;
+    for (unsigned i = 0; i < count; ++i) {
+        int dist = std::abs(static_cast<int>(table[i]) - static_cast<int>(value));
+        if (dist < bestDist) { bestDist = dist; best = i; }
+    }
+    // A value that sits between entries moves to the neighbour in the
+    // requested direction instead of snapping back to where it was.
+    if (table[best] != value) {
+        if (delta > 0 && table[best] < value && best + 1 < count) return table[best + 1];
+        if (delta < 0 && table[best] > value && best > 0) return table[best - 1];
+        return table[best];
+    }
+    int next = static_cast<int>(best) + (delta > 0 ? 1 : -1);
+    next = std::clamp(next, 0, static_cast<int>(count) - 1);
+    return table[next];
+}
+
+std::uint8_t contrastForPercent(unsigned percent) {
+    percent = std::min(percent, 100u);
+    return static_cast<std::uint8_t>((percent * 255u + 50u) / 100u);
+}
+
+PanelSettings sanitize(PanelSettings s) {
+    s.brightness = std::clamp<std::uint8_t>(s.brightness, 10, 100);
+    s.dimAfterMin = std::min<std::uint8_t>(s.dimAfterMin, 240);
+    s.dimLevel = std::clamp<std::uint8_t>(s.dimLevel, 1, 100);
+    s.sleepAfterMin = std::min<std::uint8_t>(s.sleepAfterMin, 240);
+    return s;
+}
+
+bool loadPanelSettings(const std::string& path, PanelSettings& out) {
+    std::FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
+    PanelSettings s = out; // unknown or missing keys keep their current value
+    char line[96];
+    while (std::fgets(line, sizeof(line), f)) {
+        char* eq = std::strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char* key = line;
+        const long v = std::strtol(eq + 1, nullptr, 10);
+        if (v < 0 || v > 255) continue;
+        if (!std::strcmp(key, "brightness")) s.brightness = static_cast<std::uint8_t>(v);
+        else if (!std::strcmp(key, "dim_after_min")) s.dimAfterMin = static_cast<std::uint8_t>(v);
+        else if (!std::strcmp(key, "dim_level")) s.dimLevel = static_cast<std::uint8_t>(v);
+        else if (!std::strcmp(key, "sleep_after_min")) s.sleepAfterMin = static_cast<std::uint8_t>(v);
+        else if (!std::strcmp(key, "flip")) s.flip = v != 0;
+        else if (!std::strcmp(key, "reverse_encoder")) s.reverseEncoder = v != 0;
+    }
+    std::fclose(f);
+    out = sanitize(s);
+    return true;
+}
+
+bool savePanelSettings(const std::string& path, const PanelSettings& s) {
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "w");
+    if (!f) return false;
+    const int n = std::fprintf(f,
+                               "brightness=%u\ndim_after_min=%u\ndim_level=%u\nsleep_after_min=%u\n"
+                               "flip=%u\nreverse_encoder=%u\n",
+                               s.brightness, s.dimAfterMin, s.dimLevel, s.sleepAfterMin,
+                               s.flip ? 1u : 0u, s.reverseEncoder ? 1u : 0u);
+    const bool ok = n > 0 && std::fflush(f) == 0;
+    const bool closed = std::fclose(f) == 0;
+    if (!ok || !closed) { std::remove(tmp.c_str()); return false; }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) { std::remove(tmp.c_str()); return false; }
+    return true;
+}
+
+ScreenState IdleTimer::activity(std::uint64_t nowMs) {
+    const ScreenState before = state_;
+    last_ = nowMs;
+    state_ = ScreenState::Awake;
+    return before;
+}
+
+ScreenState IdleTimer::update(std::uint64_t nowMs, const PanelSettings& s) {
+    const std::uint64_t idle = nowMs >= last_ ? nowMs - last_ : 0;
+    const std::uint64_t sleepMs = static_cast<std::uint64_t>(s.sleepAfterMin) * 60000u;
+    const std::uint64_t dimMs = static_cast<std::uint64_t>(s.dimAfterMin) * 60000u;
+    if (sleepMs > 0 && idle >= sleepMs) state_ = ScreenState::Sleep;
+    else if (dimMs > 0 && idle >= dimMs) state_ = ScreenState::Dimmed;
+    else state_ = ScreenState::Awake;
+    return state_;
+}
+
+} // namespace zero::ui

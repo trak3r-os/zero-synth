@@ -148,17 +148,23 @@ int main(int argc, char** argv) {
     if (scale < 1 || scale > 16) scale = 6;
 
     EngineRegistry::instance().registerBuiltinEngines();
-    // keys: u d l r = Up Down Left Right, s = Select, b = Back (from Home).
+    // keys (from Home): n/p = encoder Next/Prev (clockwise/counter), s = push
+    // (Select), b = long push (Back); u d l r = five-button layout actions.
+    // Home menu order: ENGINE PRESET MACROS PERF SETTINGS.
     const Step steps[] = {
         {"oled-home", "", 2, true},
+        {"oled-home-menu", "nnn", 2, true},
         {"oled-engine", "s", 2, true},
-        {"oled-preset", "d", 2, true},
-        {"oled-macros", "u", 2, true},
-        {"oled-macro-edit", "us", 2, true},
-        {"oled-performance", "l", 2, true},
-        {"oled-performance-details", "ls", 2, true},
-        {"oled-voice-cap", "l", 3, true},
-        {"oled-xrun", "l", 5, true},
+        {"oled-preset", "ns", 2, true},
+        {"oled-macros", "nns", 2, true},
+        {"oled-macro-edit", "nnss", 2, true},
+        {"oled-performance", "nnns", 2, true},
+        {"oled-performance-details", "nnnss", 2, true},
+        {"oled-voice-cap", "nnns", 3, true},
+        {"oled-xrun", "nnns", 5, true},
+        {"oled-settings", "nnnns", 2, true},
+        {"oled-settings-edit", "nnnnss", 2, true},
+        {"oled-settings-more", "nnnnsnnnnn", 2, true},
     };
     int failures = 0;
     for (const Step& st : steps) {
@@ -174,6 +180,8 @@ int main(int argc, char** argv) {
             case 'r': panel.handleAction(PanelAction::Right); break;
             case 's': panel.handleAction(PanelAction::Select); break;
             case 'b': panel.handleAction(PanelAction::Back); break;
+            case 'n': panel.handleAction(PanelAction::Next); break;
+            case 'p': panel.handleAction(PanelAction::Prev); break;
             }
         }
         Ssd1306Display display;

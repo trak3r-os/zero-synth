@@ -1,8 +1,25 @@
 # Changelog
 
-## Unreleased — enclosure files, 2026-12-08
+## Unreleased — encoder fix, menu navigation and Settings screen, 2026-12-08
 
-- **Enclosure files**: `hardware/enclosure/` with the tub, lid and knob STL plus install notes (GPIO wiring through the case, GPIO14 UART release). Fit not verified.
+- **Encoder fixed.** `GpioPanelInput` fed the raw active-low KEY level to the
+  debouncer as "pressed" (inverted push); rotation emitted Up/Down, which on
+  Home jumped between screens. Rotation is now `PanelAction::Next`/`Prev`
+  (clockwise = Next), the GPIO line request happens in `start()` so a failure
+  is reported instead of leaving a silent "running" panel, and the decoder
+  syncs to the knob's resting detent. Edges captured from the real knob are a
+  unit test.
+- **Home is a menu.** Rotate to highlight Engine / Preset / Macros / Perf /
+  Settings, push to enter, long push to go back. The five-button layout still
+  works (Up/Down move the highlight).
+- **Settings screen** (new `src/ui/panel_settings.*`): brightness, auto-dim
+  after N minutes, dim level, sleep (minimum brightness, never off) after N minutes, flip 180 degrees,
+  encoder direction. Applied live, saved on confirm to `panel.conf` in the
+  service state directory (atomic write). Any input restores full brightness.
+- `Ssd1306Display`: contrast, display on/off and flip commands.
+- Tests: Panel (menu, rotation-while-editing, settings edit/commit/cancel,
+  reverse encoder) and PanelHw (captured edges, step table, settings file,
+  idle timer, display controls, worker dim/off/wake, persistence).
 
 ## Unreleased — standalone profile (Pi Zero as USB host), 2026-12-08
 
