@@ -117,10 +117,11 @@ Honest accounting, per [AGENTS.md](AGENTS.md): *simulator* and *real hardware* a
 | ASan + UBSan build + test suite | 27/27 CTest, 205/205 unit cases | Linux x86_64 |
 | Installed daemon is ARMv6 hard-float, no NEON | `readelf`: ELF32 ARM, `Tag_CPU_arch v6KZ`, `VFPv2`, VFP-register ABI, no Advanced SIMD tag | Pi Zero Rev 1.3 |
 | Systemd service, MIDI → engine → ALSA audio | note on sent through ALSA seq; audio captured from the ALSA Loopback, peak 11450/32767, 0 full-scale samples | Pi Zero Rev 1.3 |
-| Daemon CPU on the bench | **open issue**: the installed daemon's audio thread ran at 70-100 % CPU; cause not yet found | Pi Zero Rev 1.3 |
+| Daemon CPU on the bench | root cause found (VFP denormals after a note: 82-87 % system CPU); flush-to-zero probe: ~0 % CPU, see status doc | Pi Zero Rev 1.3, probe binary |
 | OLED screens | rendered through the real framebuffer code | **simulator only** |
 | Physical OLED + encoder, I2S DAC, MIDI DIN | not tested | pending hardware |
 | USB gadget (UAC2 + MIDI) with Audioface and a Tracker | not tested | pending hardware |
+| **Standalone profile** — Pi Zero as USB host, Tracker as UAC2+MIDI device (44.1 kHz, S16_LE stereo → Tracker USB RETURN) | Daemon-side discovery (stable card id / USB VID:PID, never card index), sequencer connect, and hot-plug reconnect with backoff are implemented and unit-tested (31/31 CTest on x86_64, ALSA and non-ALSA builds). Profile switch `scripts/set-profile.sh` tested in dry-run/apply/idempotency against a temp `config.txt`. **Not run on a Pi Zero with a Tracker** — power delivery over the OTG data port is hardware-pending. | simulator-tested; hardware pending — see [docs/USB_HOST.md](docs/USB_HOST.md) |
 | ZERO LINK on the Tracker | not implemented | — |
 
 See [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md) for the dated evidence and open issues.

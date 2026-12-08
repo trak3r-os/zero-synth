@@ -1,3 +1,5 @@
+#include "core/fp_mode.h"
+#include <thread>
 #include "dsp/envelope.h"
 #include "dsp/filter.h"
 #include "dsp/oscillator.h"
@@ -204,4 +206,23 @@ ZERO_TEST(Smoother, BlockLengthIndependent) {
         return v;
     };
     ZERO_CHECK_NEAR(run(64), run(256), 1e-6f);
+}
+
+// Denormals must not reach the audio thread's arithmetic: on the Pi Zero's
+// VFP11 they trap into the kernel (measured: 82-87 % system CPU, 1187 xruns
+// in 12 s with a decaying chorus_poly tail).
+ZERO_TEST(Dsp, FlushToZeroKillsDenormalsOnlyOnTheCallingThread) {
+    auto halfOfSmallestNormal = [] {
+        volatile float x = 1.17549435e-38f; // FLT_MIN
+        volatile float y = x * 0.5f;        // a denormal unless flushed
+        return y;
+    };
+    float flushed = 1.0f;
+    std::thread t([&] {
+        zero::enableFlushToZero();
+        flushed = halfOfSmallestNormal();
+    });
+    t.join();
+    ZERO_CHECK(flushed == 0.0f);
+    ZERO_CHECK(halfOfSmallestNormal() != 0.0f); // this thread keeps IEEE behaviour
 }

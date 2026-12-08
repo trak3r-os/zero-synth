@@ -4,6 +4,7 @@
 #ifdef ZERO_HAS_ALSA
 
 #include "core/engine.h"
+#include "core/fp_mode.h"
 
 #include <alsa/asoundlib.h>
 
@@ -167,6 +168,7 @@ void AlsaAudioBackend::run() {
     // without it the thread stays SCHED_OTHER and late blocks are counted.
     sched_param sp{};
     sp.sched_priority = 20;
+    enableFlushToZero(); // this thread only; avoids VFP denormal traps on the Pi Zero
     realtime_ = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
     running_ = true;
     while (running_) {

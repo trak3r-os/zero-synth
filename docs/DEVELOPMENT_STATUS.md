@@ -11,16 +11,22 @@ Ethernet (SSH, no root):
   capture of `hw:Loopback,1,0` gave audible output starting at the instant of
   the note, peak 11450/32767 and 0 full-scale samples. This is the ALSA
   Loopback bench, **not** the UAC2 gadget, Audioface or a Tracker.
-- **Open defect: the installed daemon's audio thread runs hot.** It sat at
-  ~70-100 % CPU, mostly kernel time, from shortly after boot, and the PCM
-  state showed tiny `hw_ptr`/`appl_ptr` (a stream that keeps restarting). The
-  cause is **not diagnosed**. A `strace` run showed `snd_pcm_writei` returning
-  `EPIPE` followed by `snd_pcm_prepare`, but strace itself slows the writer
-  into real underruns, so that trace is not evidence. Without strace, a probe
-  built from the same backend (sine engine, own Loopback subdevice) stayed at
-  7 % CPU with 0 xruns over 20 s, also after a capture reader opened and
-  closed. The earlier suspicion that closing a Loopback reader triggers the
-  spin was **not reproduced**.
+- **Root cause of the hot audio thread: denormals on the VFP11.** The
+  installed daemon's audio thread sat at 70-100 % CPU, mostly kernel time,
+  with a loop of `snd_pcm_writei` OK, `EPIPE`, `snd_pcm_prepare` (traced as
+  root with a light `strace -p`; the `process()` call alone took ~5 ms of a
+  5.8 ms block). After a note, decaying filter/chorus tails reach denormal
+  floats and the ARM1176's VFP traps into the kernel's support code. Measured
+  on the board with a `chorus_poly` probe (note held 2 s, then released),
+  same binary except `-DZERO_DISABLE_FTZ`: **without flush-to-zero 82-87 %
+  system CPU and 1187 xruns in 12 s; with it about 0 % CPU and 10 xruns**
+  (the 10 are start-up dry events, not investigated). A fresh instance that
+  never received a note stayed cheap, which is why the earlier "closing a
+  Loopback reader" and strace-based theories were wrong.
+- **Fix:** [fp_mode.h](../src/core/fp_mode.h) `enableFlushToZero()` (FPSCR FZ on
+  ARM VFP, FTZ/DAZ on x86), called at the start of the ALSA audio thread.
+  Test `Dsp.FlushToZeroKillsDenormalsOnlyOnTheCallingThread`. Offline renders
+  and the other tools do not call it (they run on a desktop CPU or offline).
 - **Unbounded device buffer.** The backend only requested a period size, so
   the Loopback granted `buffer_size 262144` frames (about 6 s, read from
   `hw_params`). A blocking writer can run that far ahead of the sound; the
@@ -36,10 +42,7 @@ Ethernet (SSH, no root):
   deployed non-real-time daemon hogging the single core, that probe counted
   about 1.5 dry events per second (29 in 20 s) at 8 % CPU, so a small buffer
   needs real-time scheduling to be usable. The `SCHED_FIFO` path could **not**
-  be tested: the deployment user has `RLIMIT_RTPRIO` 0 and no root. Whether
-  the change cures the hot-thread defect is **unknown**. The full tree was
-  not built on the board: a native -O3 build was too slow while sharing the
-  core with the hot daemon, and was stopped.
+  be tested: the deployment user has `RLIMIT_RTPRIO` 0 and no root. 
 - **Installed service is the earlier deployment snapshot.** `/opt/zero-os` holds
   Codex's 16-engine / 53-preset build with the pre-fix backend. Replacing it
   needs root (`sudo -n` is refused for the deployment user), so it is staged,

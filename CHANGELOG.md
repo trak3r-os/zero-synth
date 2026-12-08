@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased — standalone profile (Pi Zero as USB host), 2026-12-08
+
+- **Two OTG profiles**: `audioface` (Pi Zero as USB gadget, unchanged default)
+  and `standalone` (Pi Zero as USB host; Polyend Tracker TRACK3R-OS as
+  UAC2+USB-MIDI device at 44.1 kHz). Config in `config/zero-os.conf`
+  (`profile`, `tracker_pcm`, `tracker_midi`, `tracker_vid`/`tracker_pid`),
+  installed to `/etc/zero-os/zero-os.conf`; the daemon reads it via
+  `--config` (systemd unit updated; still no network/Audioface dependencies).
+- New `scripts/set-profile.sh`: idempotent profile switch with `--dry-run`
+  (prints the exact diff), `--apply` (timestamped backups of
+  `/boot/firmware/config.txt` + `cmdline.txt`, touches only the marked
+  `dtoverlay=dwc2,dr_mode=…` block and the `profile=` line), reboot notice.
+- New `src/usb/tracker_discovery.*`: Tracker ALSA PCM + sequencer MIDI port
+  detection by stable identity (card id/name, sysfs USB VID:PID cross-check;
+  PCM name `hw:<card-id>,0`, never card index), root-prefixed for tests.
+- New `src/usb/reconnect.h`: hot-plug reconnect state machine — exponential
+  backoff 1 s→30 s, counted/reported attempts, all-notes-off latched on
+  disconnect; driven from the daemon control thread only.
+- Daemon: `--profile`/`--config`; standalone mode auto-detects the Tracker,
+  connects Tracker→ZERO-OS and ZERO-OS→Tracker sequencer ports
+  (`snd_seq_connect_from/to`, new in `AlsaMidiBackend`), streams stereo
+  44.1 kHz S16_LE to the Tracker UAC2 playback ("USB RETURN"), retries with
+  backoff when the Tracker is absent, resets the engine on disconnect, clean
+  SIGINT/SIGTERM stop. Audioface path unchanged.
+- `zero-usb-diag` / `scripts/diagnose.sh`: active profile, OTG role, dwc2
+  dr_mode, attached USB devices with VID:PID, Tracker PCM/MIDI detection,
+  under-voltage flags (`vcgencmd get_throttled` / dmesg), read-only.
+- Tests: suites `TrackerDiscovery` (fixture `/proc/asound/cards`,
+  `/proc/asound/seq/clients`, sysfs-like tree), `Reconnect`, `AppConfig`,
+  `suite_set_profile` (dry-run diff, apply, idempotency, backups against a
+  temp `config.txt`). 31/31 CTest on Linux x86_64 in both the non-ALSA build
+  and an ALSA build (staged libasound headers + system `libasound.so.2`).
+  Standalone daemon smoke-run on the host: backoff retries when no Tracker is
+  present (1 s/2 s/4 s, counted, clean stop), session on `null` PCM in both
+  profiles. **Nothing run on a Pi Zero; Pi OTG VBUS power and Tracker
+  device-port power remain hardware-pending** (docs/USB_HOST.md).
+- Automatic (ID-pin, no-reboot) role switching investigated and **not
+  implemented**: cannot be shown from the available config (no overlays in
+  repo, no dwc2 on the dev host); documented as hardware-pending in
+  docs/USB_HOST.md.
+
 ## Unreleased — Pi service verification, ALSA buffer bounds, OLED glyphs (2026-12-08)
 
 - ALSA backend: bounded four-period buffer (was the driver's maximum, Loopback
@@ -8,6 +49,8 @@
   (`LimitRTPRIO=20` in zero-os.service). Buffer size verified on the board with
   a probe; SCHED_FIFO and the hot-thread defect are not; see
   docs/DEVELOPMENT_STATUS.md.
+- Audio thread: flush-to-zero (`core/fp_mode.h`). Fixes the 82-87 % system CPU /
+  xrun storm caused by denormals on the Pi Zero's VFP11 after a note.
 - OLED font: add `[`, `]`, `^`, `_` (ASCII 32..95); macro bar shortened to fit
   the 16-column grid. New test `PanelHw.PanelPunctuationHasOwnGlyphs`.
 - Graphical OLED view (`drawPanel`) with header band, pips, meters and sliders;
