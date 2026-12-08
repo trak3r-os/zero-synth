@@ -80,6 +80,13 @@ Ethernet (SSH, no root):
   recovered (nothing reached the journal on `systemctl stop`), so a real xrun
   count under load is **not known**. The unit tests on the board
   (`zero_tests`) were still compiling when this was written.
+- **Panel enabled on the board.** The service was headless (no `--panel`, I2C
+  off, no `i2c`/`gpio` groups) and GPIO14 was held by the serial console.
+  After `scripts/enable-panel.sh`, `scripts/free-uart.sh` and a reboot: the
+  OLED answers at `0x3C` on `i2c-1`, the daemon runs its panel threads, and
+  GPIO4/14/17 are requested by `zero-os-panel`. The picture on the display and
+  the encoder's response were not observed by the agent. See
+  [PANEL.md](PANEL.md).
 - **Defect found by that build: ARMv8 instruction in vendored DaisySP.**
   `third_party/daisysp/Utility/dsp.h` used inline `vmaxnm`/`vminnm` on every
   `__arm__` target; the assembler rejects them for ARMv6 and they would

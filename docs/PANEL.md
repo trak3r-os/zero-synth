@@ -102,3 +102,22 @@ scrollbar, and footer hints for the encoder directions. It uses the
 `PanelModel::renderLines()` is unchanged and still drives `zero-panel-sim`.
 Evidence so far is the host test suite and simulator renders
 (`zero-oled-shot`); it has **not** been shown on a physical display.
+
+## Enabling the panel on the Pi Zero (2026-12-08)
+
+The installed service starts headless. On the bench unit the display and
+encoder needed four things, done on 2026-12-08 and checked on the board:
+
+1. `scripts/enable-panel.sh` - I2C on in `config.txt` (backed up), `i2c-dev`,
+   and a systemd drop-in that adds `--panel` and the `i2c`/`gpio` groups.
+2. `scripts/free-uart.sh` - the encoder DT line is GPIO14, which the PL011
+   serial console owns by default: it removes `console=serial0,115200` from
+   `cmdline.txt`, sets `dtparam=uart0=off` and disables the getty (both files
+   backed up). **This gives up the UART login console.**
+3. Reboot.
+
+Checked after the reboot: `/dev/i2c-1` exists, an I2C scan of bus 1 finds
+`0x3C`, `/dev/ttyAMA0` is gone, and `/sys/kernel/debug/gpio` shows GPIO4,
+GPIO14 and GPIO17 held by `zero-os-panel` as inputs at level high. Not checked:
+what the OLED actually displays and whether turning the encoder moves the
+cursor (no camera, no hands on the knob).
