@@ -1,9 +1,9 @@
 name: CI
 
+# Runs only when a release is published (no push / pull-request triggers).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  release:
+    types: [published]
 
 jobs:
   release:

@@ -4,7 +4,7 @@
 
 **A multi-engine hardware synthesizer for the original Raspberry Pi Zero — the sound companion of the Polyend Tracker running [TRACK3R-OS](https://github.com/trak3r-os).**
 
-[![CI](https://github.com/trak3r-os/zero-synth/actions/workflows/ci.yml/badge.svg)](https://github.com/trak3r-os/zero-synth/actions/workflows/ci.yml)
+[![Release CI](https://github.com/trak3r-os/zero-synth/actions/workflows/ci.yml/badge.svg?event=release)](https://github.com/trak3r-os/zero-synth/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)

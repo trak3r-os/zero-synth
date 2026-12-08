@@ -9,7 +9,8 @@
   the 16-column grid. New test `PanelHw.PanelPunctuationHasOwnGlyphs`.
 - New tool `zero-oled-shot` and README screenshots (simulator renders).
 - README rewritten with badges, Tracker integration status and verification
-  table; GitHub Actions CI (Release + ASan/UBSan, ALSA backends on).
+  table; GitHub Actions CI (Release + ASan/UBSan, ALSA backends on), triggered only
+  by a published release.
 
 ## Unreleased — Plaits models + DaisySP drum kit (2026-12-08)
 
