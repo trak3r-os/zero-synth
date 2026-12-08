@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — enclosure files, 2026-12-08
+
+- **Enclosure files**: `hardware/enclosure/` with the tub, lid and knob STL plus install notes (GPIO wiring through the case, GPIO14 UART release). Fit not verified.
+
 ## Unreleased — standalone profile (Pi Zero as USB host), 2026-12-08
 
 - **Two OTG profiles**: `audioface` (Pi Zero as USB gadget, unchanged default)

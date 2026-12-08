@@ -155,6 +155,12 @@ For a bench test with no sound card, load `snd-aloop`, set `ZERO_PCM=hw:CARD=Loo
 `hw:CARD=Loopback,DEV=1`. Full guide: [Installation](docs/INSTALLATION.md), [USB gadget](docs/USB_GADGET.md),
 [Hardware and pinout](docs/HARDWARE.md).
 
+### Enclosure
+
+The 3D-printable case (tub, lid and encoder knob, STL) is in [hardware/enclosure/](hardware/enclosure/), with the
+OLED and encoder wiring through the case and the one-time GPIO14 setup. The fit of the board, OLED and encoder
+has not been checked in this repository yet.
+
 ### Try the panel without hardware
 
 ```bash
@@ -181,6 +187,7 @@ src/
 ├── link/       TRACK3R LINK protocol
 └── presets/    versioned JSON presets
 presets/        62 factory presets, one folder per engine
+hardware/       3D-printable enclosure (STL) and its install notes
 tools/          zero-os-daemon, zero-render-preset, zero-panel-sim, zero-oled-shot, ...
 tests/          unit suites registered with CTest
 docs/           architecture, protocol, hardware, status, handoffs
