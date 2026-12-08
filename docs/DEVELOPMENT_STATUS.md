@@ -50,6 +50,12 @@ Ethernet (SSH, no root):
   bracket and the edit marker. The font now covers ASCII 32..95
   (new test `PanelHw.PanelPunctuationHasOwnGlyphs`) and the bar is 5 cells.
   The engine-id title still truncates at 16 columns (`CHORUS_POLY MACR`).
+- **Graphical OLED view.** New `drawPanel()` and framebuffer primitives
+  replace the text rendering on the panel worker (header band, voice pips,
+  meters, macro sliders, scrollable lists). Tests: `PanelHw.GraphicsPrimitivesClipAndDraw`
+  and `PanelHw.GraphicalViewRendersEveryScreenInsideTheFrame` (every screen and
+  telemetry scenario non-blank, distinct, drawn without out-of-frame access
+  under ASan). Not shown on a physical OLED.
 - **New tool `zero-oled-shot`** ([tools/oled_shot.cpp](../tools/oled_shot.cpp))
   draws panel screens through `PanelModel` and the real `Ssd1306Display`
   framebuffer into PNGs ([docs/images](images/)). **Simulator renders; no
@@ -57,7 +63,7 @@ Ethernet (SSH, no root):
   README come from the TRACK3R-OS simulator (`o3sim`, MODULES screen and the
   MIDI Monitor app); the `zero-link.tmod` app does not exist yet.
 - **Host evidence (Linux x86_64, g++ 13.3).** Release build: 27/27 CTest.
-  ASan + UBSan build: 27/27 CTest, 203/203 unit cases. Neither includes the
+  ASan + UBSan build: 27/27 CTest, 205/205 unit cases. Neither includes the
   ALSA backend (no libasound-dev on this host).
 
 

@@ -23,6 +23,18 @@ public:
     void drawText(unsigned int x, unsigned int y, const std::string& text);
     void setPixel(unsigned int x, unsigned int y, bool on = true);
 
+    // Graphics primitives (all clip to the 128x64 frame). `on` = lit pixel.
+    void drawLine(int x0, int y0, int x1, int y1, bool on = true);
+    void drawRect(int x, int y, int w, int h, bool on = true);  // outline
+    void fillRect(int x, int y, int w, int h, bool on = true);
+    void invertRect(int x, int y, int w, int h);
+    // Text at an integer scale (1 = 5x7 glyphs on a 6 px advance). `on` false
+    // draws dark text, for use on a filled bar.
+    void drawTextScaled(int x, int y, const std::string& text, unsigned int scale = 1, bool on = true);
+    static int textWidth(const std::string& text, unsigned int scale = 1) {
+        return text.empty() ? 0 : static_cast<int>(text.size()) * 6 * static_cast<int>(scale) - static_cast<int>(scale);
+    }
+
     const std::uint8_t* frame() const { return fb_.data(); }
 
     // Linux: open /dev/i2c-<bus> at address (default 0x3C) and push the

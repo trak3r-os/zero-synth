@@ -10,6 +10,8 @@
   docs/DEVELOPMENT_STATUS.md.
 - OLED font: add `[`, `]`, `^`, `_` (ASCII 32..95); macro bar shortened to fit
   the 16-column grid. New test `PanelHw.PanelPunctuationHasOwnGlyphs`.
+- Graphical OLED view (`drawPanel`) with header band, pips, meters and sliders;
+  new `Ssd1306Display` primitives; PANEL.md updated. 205 unit cases.
 - New tool `zero-oled-shot` and README screenshots (simulator renders).
 - README rewritten with badges, Tracker integration status and verification
   table; GitHub Actions CI (Release + ASan/UBSan, ALSA backends on), triggered only

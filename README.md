@@ -17,7 +17,7 @@
 
 ![ZERO-OS OLED panel screens (simulator render)](docs/images/oled-sheet.png)
 
-<sub>The six screens above are the firmware's own panel frames, drawn through the same
+<sub>The six screens above are the firmware's own panel frames (Home, Engine list, macro edit, Performance, details, xrun), drawn through the same
 SSD1306 framebuffer the panel worker flushes to the OLED. They are **simulator renders**,
 not photographs of a physical display (see [Verification](#verification-status)).</sub>
 
@@ -74,7 +74,7 @@ exist yet**; this is the place it will appear.
 
 ## The panel (OLED + encoder)
 
-One 128×64 SSD1306/SH1106 and one EC11 encoder navigate five screens. All of them fit a 16×8 text grid.
+One 128×64 SSD1306/SH1106 and one EC11 encoder navigate five screens. They are drawn graphically — header band, voice pips, load/peak meters, macro sliders, scrollable lists — through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). The 16×8 text frame (`PanelModel::renderLines()`) remains for the terminal simulator and tests.
 
 | Screen | What it shows |
 | --- | --- |
@@ -114,7 +114,7 @@ Honest accounting, per [AGENTS.md](AGENTS.md): *simulator* and *real hardware* a
 | Check | Result | Where |
 | --- | --- | --- |
 | Release build + test suite | 27/27 CTest | Linux x86_64, g++ 13.3 |
-| ASan + UBSan build + test suite | 27/27 CTest, 203/203 unit cases | Linux x86_64 |
+| ASan + UBSan build + test suite | 27/27 CTest, 205/205 unit cases | Linux x86_64 |
 | Installed daemon is ARMv6 hard-float, no NEON | `readelf`: ELF32 ARM, `Tag_CPU_arch v6KZ`, `VFPv2`, VFP-register ABI, no Advanced SIMD tag | Pi Zero Rev 1.3 |
 | Systemd service, MIDI → engine → ALSA audio | note on sent through ALSA seq; audio captured from the ALSA Loopback, peak 11450/32767, 0 full-scale samples | Pi Zero Rev 1.3 |
 | Daemon CPU on the bench | **open issue**: the installed daemon's audio thread ran at 70-100 % CPU; cause not yet found | Pi Zero Rev 1.3 |

@@ -1,5 +1,7 @@
 #include "ui/panel_worker.h"
 
+#include "ui/panel_view.h"
+
 #include <chrono>
 
 namespace zero::ui {
@@ -18,10 +20,7 @@ void PanelWorker::stop() {
 }
 
 void PanelWorker::redraw() {
-    display_.clear();
-    auto lines = model_.renderLines();
-    for (unsigned int row = 0; row < lines.size() && row < 8; ++row)
-        display_.drawText(0, row * 8, lines[row]);
+    drawPanel(model_, display_);
     display_.flush(); // no-op returning false when headless
     dirty_ = false;
 }

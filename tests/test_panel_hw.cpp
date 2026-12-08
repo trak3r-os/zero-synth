@@ -5,6 +5,8 @@
 #include "ui/panel_input.h"
 #include "ui/panel_model.h"
 #include "ui/panel_worker.h"
+#include "ui/panel_telemetry.h"
+#include "ui/panel_view.h"
 #include "ui/ssd1306.h"
 #include "core/engine_registry.h"
 #include "test_framework.h"
@@ -137,4 +139,72 @@ ZERO_TEST(PanelHw, WorkerAppliesInputToModel) {
     w.stop();
     ZERO_CHECK(model.currentEngineId() == "fm");
     ZERO_CHECK(model.screen() == PanelScreen::Home);
+}
+
+// ---- graphics primitives and the graphical panel view ----
+
+namespace {
+unsigned litPixels(const Ssd1306Display& d) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < 128 * 64 / 8; ++i) n += static_cast<unsigned>(__builtin_popcount(d.frame()[i]));
+    return n;
+}
+bool pixel(const Ssd1306Display& d, unsigned x, unsigned y) {
+    return (d.frame()[(y / 8) * 128 + x] >> (y % 8)) & 1u;
+}
+} // namespace
+
+ZERO_TEST(PanelHw, GraphicsPrimitivesClipAndDraw) {
+    Ssd1306Display d;
+    d.fillRect(10, 10, 4, 3);
+    ZERO_CHECK(litPixels(d) == 12);
+    d.invertRect(10, 10, 4, 3);
+    ZERO_CHECK(litPixels(d) == 0);
+    d.drawRect(0, 0, 128, 64);                  // frame outline: 2*(128+64)-4
+    ZERO_CHECK(litPixels(d) == 2u * (128 + 64) - 4);
+    d.clear();
+    d.fillRect(-5, -5, 10, 10);                 // clipped at the top-left corner
+    ZERO_CHECK(litPixels(d) == 25);
+    d.fillRect(120, 60, 50, 50);                // clipped at the bottom-right
+    ZERO_CHECK(litPixels(d) == 25 + 8 * 4);
+    d.clear();
+    d.drawLine(0, 0, 127, 63);
+    ZERO_CHECK(pixel(d, 0, 0) && pixel(d, 127, 63));
+    d.clear();
+    d.drawLine(-10, -10, 200, 200);             // fully off-grid ends must not crash
+    ZERO_CHECK(litPixels(d) > 0);
+    d.clear();
+    d.drawTextScaled(0, 0, "A", 2);
+    ZERO_CHECK(litPixels(d) == 4 * [] { Ssd1306Display t; t.drawText(0, 0, "A"); return litPixels(t); }());
+    ZERO_CHECK(Ssd1306Display::textWidth("ABC") == 17);
+}
+
+ZERO_TEST(PanelHw, GraphicalViewRendersEveryScreenInsideTheFrame) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel panel(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(panel.selectEngine("sine"));
+    std::vector<std::vector<std::uint8_t>> frames;
+    auto snap = [&](unsigned telemetryStep) {
+        panel.setTelemetry(scriptedTelemetry(telemetryStep));
+        Ssd1306Display d;
+        drawPanel(panel, d);
+        ZERO_CHECK(litPixels(d) > 100);          // never a blank screen
+        frames.emplace_back(d.frame(), d.frame() + 1024);
+    };
+    snap(2);                                      // Home
+    panel.handleAction(PanelAction::Select); snap(2);  // Engine list
+    panel.handleAction(PanelAction::Back);
+    panel.handleAction(PanelAction::Down); snap(2);    // Preset list
+    panel.handleAction(PanelAction::Back);
+    panel.handleAction(PanelAction::Up); snap(2);      // Macros
+    panel.handleAction(PanelAction::Back);
+    panel.handleAction(PanelAction::Left);
+    for (unsigned step = 0; step < kScriptedTelemetryCount; ++step) snap(step);   // Performance, all scenarios
+    panel.handleAction(PanelAction::Select);
+    for (unsigned step = 0; step < kScriptedTelemetryCount; ++step) snap(step);   // Details
+    // Distinct screens look distinct.
+    ZERO_CHECK(frames[0] != frames[1]);
+    ZERO_CHECK(frames[1] != frames[2]);
+    ZERO_CHECK(frames[2] != frames[3]);
+    ZERO_CHECK(frames[4 + 2] != frames[4 + 5]);   // normal vs xrun telemetry
 }

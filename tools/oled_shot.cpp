@@ -9,6 +9,7 @@
 // Usage: zero-oled-shot [--presets DIR] [--engine ID] [--out DIR] [--scale N]
 #include "core/engine_registry.h"
 #include "ui/panel_model.h"
+#include "ui/panel_view.h"
 #include "ui/panel_telemetry.h"
 #include "ui/ssd1306.h"
 
@@ -128,11 +129,7 @@ bool shot(const std::string& path, const Ssd1306Display& d, unsigned int scale) 
     return writePng(path, outW, outH, rgb);
 }
 
-void draw(Ssd1306Display& d, const PanelModel& m) {
-    d.clear();
-    auto lines = m.renderLines();
-    for (unsigned int row = 0; row < lines.size() && row < 8; ++row) d.drawText(0, row * 8, lines[row]);
-}
+void draw(Ssd1306Display& d, const PanelModel& m) { drawPanel(m, d); }
 
 struct Step { const char* file; const char* keys; unsigned int telemetry; bool midi; };
 

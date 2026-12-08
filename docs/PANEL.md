@@ -90,3 +90,15 @@ DT GPIO14/pin8, KEY GPIO17/pin11. Run `zero-os-daemon --panel ...` on the Pi.
    navigation cases as the simulator (`suite_panel_hw` covers the logic).
 5. Power-cycle: confirm no stuck notes and that the last engine/preset is
    restored from the state snapshot.
+
+## Graphical view (2026-12-08)
+
+The OLED is drawn by `drawPanel()` ([panel_view.cpp](../src/ui/panel_view.cpp)):
+a filled header band with the audio status chip and a MIDI lamp, voice pips,
+load and peak meters, macro sliders with a percent readout, lists with a
+scrollbar, and footer hints for the encoder directions. It uses the
+`Ssd1306Display` primitives (`drawLine`, `drawRect`, `fillRect`,
+`invertRect`, `drawTextScaled`), all clipped to 128x64. The text frame from
+`PanelModel::renderLines()` is unchanged and still drives `zero-panel-sim`.
+Evidence so far is the host test suite and simulator renders
+(`zero-oled-shot`); it has **not** been shown on a physical display.

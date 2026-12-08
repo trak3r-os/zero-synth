@@ -104,6 +104,59 @@ void Ssd1306Display::setPixel(unsigned int x, unsigned int y, bool on) {
     if (on) b |= mask; else b &= static_cast<std::uint8_t>(~mask);
 }
 
+void Ssd1306Display::drawLine(int x0, int y0, int x1, int y1, bool on) {
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    const int dy = -(y1 > y0 ? y1 - y0 : y0 - y1), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        if (x0 >= 0 && y0 >= 0) setPixel(static_cast<unsigned>(x0), static_cast<unsigned>(y0), on);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+void Ssd1306Display::fillRect(int x, int y, int w, int h, bool on) {
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i)
+            if (x + i >= 0 && y + j >= 0) setPixel(static_cast<unsigned>(x + i), static_cast<unsigned>(y + j), on);
+}
+
+void Ssd1306Display::drawRect(int x, int y, int w, int h, bool on) {
+    if (w <= 0 || h <= 0) return;
+    fillRect(x, y, w, 1, on);
+    fillRect(x, y + h - 1, w, 1, on);
+    fillRect(x, y, 1, h, on);
+    fillRect(x + w - 1, y, 1, h, on);
+}
+
+void Ssd1306Display::invertRect(int x, int y, int w, int h) {
+    for (int j = 0; j < h; ++j) {
+        for (int i = 0; i < w; ++i) {
+            const int px = x + i, py = y + j;
+            if (px < 0 || py < 0 || px >= static_cast<int>(kWidth) || py >= static_cast<int>(kHeight)) continue;
+            fb_[(static_cast<unsigned>(py) / 8) * kWidth + static_cast<unsigned>(px)] ^=
+                static_cast<std::uint8_t>(1u << (static_cast<unsigned>(py) % 8));
+        }
+    }
+}
+
+void Ssd1306Display::drawTextScaled(int x, int y, const std::string& text, unsigned int scale, bool on) {
+    if (scale == 0) scale = 1;
+    int cx = x;
+    for (char c : text) {
+        const std::uint8_t* g = kFont[glyphIndex(c)];
+        for (unsigned int col = 0; col < 5; ++col)
+            for (unsigned int row = 0; row < 7; ++row)
+                if (g[col] & (1u << row))
+                    fillRect(cx + static_cast<int>(col * scale), y + static_cast<int>(row * scale),
+                             static_cast<int>(scale), static_cast<int>(scale), on);
+        cx += static_cast<int>(6 * scale);
+        if (cx >= static_cast<int>(kWidth)) break;
+    }
+}
+
 void Ssd1306Display::drawText(unsigned int x, unsigned int y, const std::string& text) {
     unsigned int cx = x;
     for (char c : text) {

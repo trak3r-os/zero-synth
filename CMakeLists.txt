@@ -117,6 +117,7 @@ add_library(zero_core STATIC
   src/engines/plaits_engine.cpp
   src/engines/drum_engine.cpp
   src/ui/panel_model.cpp
+  src/ui/panel_view.cpp
   src/ui/panel_input.cpp
   src/ui/gpio_panel_input.cpp
   src/ui/ssd1306.cpp

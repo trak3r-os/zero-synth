@@ -91,6 +91,9 @@ public:
     bool resetConfirming() const { return confirmingReset_; }
     int performancePage() const { return perfPage_; }
 
+    const std::vector<std::string>& engineIds() const { return engineIds_; }
+    float editValue() const { return editValue_; } // macro value while editing (0..1)
+
     PanelScreen screen() const { return screen_; }
     int cursor() const { return cursor_; }
     bool editing() const { return editing_; }
