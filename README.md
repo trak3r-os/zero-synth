@@ -115,8 +115,9 @@ Honest accounting, per [AGENTS.md](AGENTS.md): *simulator* and *real hardware* a
 | --- | --- | --- |
 | Release build + test suite | 27/27 CTest | Linux x86_64, g++ 13.3 |
 | ASan + UBSan build + test suite | 27/27 CTest, 203/203 unit cases | Linux x86_64 |
-| ARMv6 hard-float build on the board | ELF32 ARM, `v6KZ`, VFPv2, hard-float (`readelf`) | Pi Zero Rev 1.3, native build |
+| Installed daemon is ARMv6 hard-float, no NEON | `readelf`: ELF32 ARM, `Tag_CPU_arch v6KZ`, `VFPv2`, VFP-register ABI, no Advanced SIMD tag | Pi Zero Rev 1.3 |
 | Systemd service, MIDI → engine → ALSA audio | note on sent through ALSA seq; audio captured from the ALSA Loopback, peak 11450/32767, 0 full-scale samples | Pi Zero Rev 1.3 |
+| Daemon CPU on the bench | **open issue**: the installed daemon's audio thread ran at 70-100 % CPU; cause not yet found | Pi Zero Rev 1.3 |
 | OLED screens | rendered through the real framebuffer code | **simulator only** |
 | Physical OLED + encoder, I2S DAC, MIDI DIN | not tested | pending hardware |
 | USB gadget (UAC2 + MIDI) with Audioface and a Tracker | not tested | pending hardware |
