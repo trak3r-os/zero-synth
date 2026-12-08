@@ -64,12 +64,12 @@ std::vector<std::vector<std::uint8_t>> fragment(MsgType type,
     // tell complete messages apart from the first fragment of a multi-frame
     // transfer. The fragment index lives in bits 0–5, so a transfer is
     // capped at kMaxFragments frames.
-    if (payload.size() > kMaxFragments * kMaxPayloadBytes) return {};
+    if (payload.size() > kMaxFragments * kTxPayloadBytes) return {};
     std::vector<std::vector<std::uint8_t>> frames;
     std::size_t off = 0;
     std::uint8_t seq = 0;
     do {
-        std::size_t take = std::min(kMaxPayloadBytes, payload.size() - off);
+        std::size_t take = std::min(kTxPayloadBytes, payload.size() - off);
         bool last = (off + take == payload.size());
         std::vector<std::uint8_t> chunk(payload.begin() + off, payload.begin() + off + take);
         frames.push_back(encodeFrame(type, static_cast<std::uint8_t>(seq | (last ? kLastFragmentFlag : 0)), chunk));

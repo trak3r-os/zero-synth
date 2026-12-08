@@ -71,7 +71,9 @@ Pick the profile that matches your cabling (`scripts/set-profile.sh`, then reboo
 **The Tracker side of LINK.** TRACK3R-OS loads apps as `.tmod` modules from the SD card, launched from the
 **MODULES** screen. An app that talks to ZERO-OS needs MIDI-out and SysEx-in plus a per-song data blob;
 TRACK3R-OS `v1.4.2-b1` provides both (module ABI 1.14 and 1.15, see the
-[handoff](docs/TRACK3R_TMOD_HANDOFF.md)). The `zero-link.tmod` app itself is not part of this repository.
+[handoff](docs/TRACK3R_TMOD_HANDOFF.md)). The app is in [tracker/zero-link/](tracker/zero-link/README.md): it builds into a
+`.tmod` and runs on the host against the real LINK endpoint, but **has not been run on a Tracker** and needs live LINK
+enabled on the Pi first.
 The two screens below are real renders from the TRACK3R-OS simulator (`o3sim`): the MODULES screen and a running
 app (the MIDI Monitor, handy to watch ZERO-OS traffic).
 
@@ -218,7 +220,7 @@ claim of "tested" without an executed command.
 | Standalone profile, discovery and reconnect | Unit-tested against fixtures of `/proc/asound`, sysfs and a boot config; the profile script is tested in dry-run, apply and idempotency | Host |
 
 Not covered by a physical test in this repository: a Tracker attached to the Pi Zero (either profile), the I2S DAC
-and MIDI DIN options, the enclosure fit, and the `zero-link.tmod` app (not included). The dated evidence and the
+and MIDI DIN options, the enclosure fit, and the `zero_link.tmod` app on a Tracker (it builds and passes host tests only). The dated evidence and the
 open issues are in [DEVELOPMENT_STATUS](docs/DEVELOPMENT_STATUS.md).
 
 ## Documentation

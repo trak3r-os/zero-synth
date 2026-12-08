@@ -1,0 +1,14 @@
+{
+  "name": "ZERO LINK",
+  "id": "zero_link",
+  "kind": "app",
+  "capabilities": ["midi_out", "project_blob"],
+  "description": "Captures the patch that ZERO-OS is playing into the song (project blob) and restores it later, over TRACK3R LINK SysEx. F1 capture, F2 restore, F3 ping, F4 port.",
+  "state_bytes": 8192,
+  "params": [],
+  "views": [
+    {"name": "Body", "min_size": [480, 288], "preferred_size": [490, 384]}
+  ],
+  "voices": 1,
+  "memory": {"hot_bytes": 0, "sdram_bytes": 0}
+}

@@ -80,7 +80,7 @@ ZERO_TEST(Track3rLink, FragmentationReassembly) {
     std::vector<std::uint8_t> big(1000);
     for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::uint8_t>(i % 100);
     auto frames = fragment(MsgType::StateDump, big);
-    ZERO_CHECK(frames.size() == 4); // 256+256+256+232
+    ZERO_CHECK(frames.size() == 6); // 5 x 192 + 40 (outgoing frames stay under the Tracker USB-in limit)
     auto msgs = decodeAll(frames);
     ZERO_CHECK(msgs.size() == 1);
     ZERO_CHECK(msgs[0].type == MsgType::StateDump);
@@ -181,7 +181,7 @@ ZERO_TEST(Track3rLink, SnapshotReadIsBoundedAndFragmented) {
     LinkMessage req{MsgType::StateDump, 0, {}};
     auto replies = h.handle(req);
     ZERO_CHECK(replies.size() >= 2); // fragmented
-    for (const auto& f : replies) ZERO_CHECK(f.size() <= kMaxPayloadBytes + 7);
+    for (const auto& f : replies) ZERO_CHECK(f.size() <= kTxPayloadBytes + 7 && f.size() < 250);
     auto msgs = decodeAll(replies);
     ZERO_CHECK(msgs.size() == 1 && msgs[0].type == MsgType::StateDump);
     LinkSnapshot out;
@@ -416,7 +416,7 @@ ZERO_TEST(Track3rLink, ThroughMidiParserFragmentedWithClock) {
     std::vector<std::uint8_t> big(1000);
     for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::uint8_t>(i % 100);
     auto frames = fragment(MsgType::StateDump, big);
-    ZERO_CHECK(frames.size() == 4);
+    ZERO_CHECK(frames.size() == 6);
     // Interleave MIDI clock bytes and a note between the SysEx frames, as a
     // playing Tracker would.
     std::vector<std::uint8_t> wire;
@@ -441,7 +441,7 @@ ZERO_TEST(Track3rLink, ThroughMidiParserFragmentedWithClock) {
 ZERO_TEST(Track3rLink, OutOfOrderFragmentsDropped) {
     std::vector<std::uint8_t> big(600, 0x55);
     auto frames = fragment(MsgType::StateDump, big);
-    ZERO_CHECK(frames.size() == 3); // 256+256+88
+    ZERO_CHECK(frames.size() == 4); // 192*3+24
     LinkDecoder dec;
     std::vector<LinkMessage> msgs;
     dec.feedFrame(payloadOf(frames[0]), msgs); // index 0
@@ -458,16 +458,16 @@ ZERO_TEST(Track3rLink, OutOfOrderFragmentsDropped) {
 
 ZERO_TEST(Track3rLink, FragmentCountBounded) {
     // Encoder bound: 64 frames max (fragment index is 6 bits).
-    std::vector<std::uint8_t> maxPayload(kMaxFragments * kMaxPayloadBytes, 0x41);
+    std::vector<std::uint8_t> maxPayload(kMaxFragments * kTxPayloadBytes, 0x41);
     auto frames = fragment(MsgType::StateDump, maxPayload);
     ZERO_CHECK(frames.size() == kMaxFragments);
     std::vector<std::uint8_t> tooBig(maxPayload.size() + 1, 0x41);
     ZERO_CHECK(fragment(MsgType::StateDump, tooBig).empty());
     // Decoder bound: reassembly is capped at kMaxReassemblyBytes, so exactly
-    // that much reassembles (16 frames) and one byte more is dropped.
+    // that much reassembles (22 frames of 192 bytes) and one byte more is dropped.
     std::vector<std::uint8_t> atBound(kMaxReassemblyBytes, 0x41);
     auto ok = fragment(MsgType::StateDump, atBound);
-    ZERO_CHECK(ok.size() == (kMaxReassemblyBytes + kMaxPayloadBytes - 1) / kMaxPayloadBytes);
+    ZERO_CHECK(ok.size() == (kMaxReassemblyBytes + kTxPayloadBytes - 1) / kTxPayloadBytes);
     LinkDecoder dec;
     std::vector<LinkMessage> msgs;
     for (const auto& f : ok) dec.feedFrame(payloadOf(f), msgs);

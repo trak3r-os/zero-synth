@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — `zero_link.tmod`, LINK frames capped at 192 bytes, 2026-12-08
+
+- **New Tracker app** in `tracker/zero-link/` (capture / restore / ping over TRACK3R LINK, project
+  blob with magic, version and CRC-32; F4 chooses USB / DIN / both). Freestanding core `zl_core.h`
+  plus SDK glue `zero_link.cpp`; `build.sh` runs the SDK generator, packer and `verify`.
+  Host-tested against the real LINK endpoint; **not run on a Tracker**.
+- **ZERO-OS now emits LINK frames of at most 192 payload bytes** (`kTxPayloadBytes`; the decoder
+  still accepts 256) because TRACK3R-OS drops 255+ byte SysEx on USB-in. Fragment counts in tests
+  and the protocol doc follow.
+- Tests: `ZeroLinkCore` (13) in the normal suite; `ZeroLinkApp` (5) when configured with
+  `-DZERO_O3M_SDK_DIR=<TRACK3R-OS checkout>`.
+
 ## Unreleased — encoder fix, menu navigation and Settings screen, 2026-12-08
 
 - **Encoder fixed (root cause: GPIO ABI mismatch).** Lines were requested with the

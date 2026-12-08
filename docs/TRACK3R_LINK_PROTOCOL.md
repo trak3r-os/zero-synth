@@ -25,7 +25,11 @@ OS-APPMIDI host capabilities are still pending (see
   always means "complete single-frame message". Wire v1 used bit 7 as the
   flag, which the MIDI parser stripped; v1 frames are rejected (bit 7 set
   = invalid frame).
-- Transport limits: max 256 payload bytes per frame, max 64 frames per
+- Transport limits: a decoder accepts up to 256 payload bytes per frame, but
+  **this side emits at most 192** (`kTxPayloadBytes`): TRACK3R-OS silently drops
+  SysEx frames of 255+ bytes arriving on USB (reported by the Tracker-side
+  session, not measured here), so every frame stays under 200 bytes on the
+  wire. Max 64 frames per
   transfer (fragment index is 6 bits), max 4096 payload bytes per
   reassembled message. The decoder validates every frame byte, drops any
   frame with bit 7 set, and enforces fragment order (a continuation or

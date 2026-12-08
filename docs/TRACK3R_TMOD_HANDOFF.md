@@ -60,6 +60,15 @@ preset.
   [MIDI backend](../src/midi/alsa_midi_backend.cpp),
   [daemon](../src/app/daemon_main.cpp).
 
+- **Limits reported by the Tracker-side session (2026-12-08, pinned worktree
+  `feat/OS-APPMIDI-C1` at `c9c80b11`; the branch is unmerged and may move):**
+  SysEx frames of 255+ bytes arriving over USB are silently lost, so ZERO-OS
+  now emits LINK frames of at most 192 payload bytes (`kTxPayloadBytes`);
+  `midi_send` returning OK means queued, not delivered, so the app retries
+  once after 3 s and ZERO-OS ignores a repeated restore; the blob is at most
+  4096 bytes with the app's own version byte inside. I took these from that
+  session and the SDK header; I did not measure them.
+
 ## Implement in this order
 
 1. **Tracker host capability — now available in TRACK3R-OS `v1.4.2-b1`
@@ -83,7 +92,10 @@ preset.
    off the audio thread. A missing engine, malformed transfer, timeout
    or disconnect leaves the current patch intact. Test duplicate and
    interrupted requests and retry without applying the same restore twice.
-3. **Build the app in this repo.** Keep the app source and manifest under
+3. **Build the app in this repo.** *(Done 2026-12-08 as far as a host can: see
+   [tracker/zero-link/README.md](../tracker/zero-link/README.md). The app name
+   is `zero_link.tmod`, because the SDK id charset has no `-`. Not run on a
+   Tracker.)* Keep the app source and manifest under
    `tracker/zero-link/`. Use the Tracker SDK's generator and packer to
    build and verify a Cortex-M4F `zero-link.tmod`. Use a small host fixture
    for the screen, Capture, Restore and reopen behavior. Keep the name

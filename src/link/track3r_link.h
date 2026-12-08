@@ -25,7 +25,11 @@ namespace zero::link {
 
 constexpr std::uint8_t kManufacturerId = 0x7D; // non-commercial/experimental
 constexpr std::uint8_t kProtocolVersion = 2;   // wire format v2 (7-bit-safe seq)
-constexpr std::size_t kMaxPayloadBytes = 256;  // 7-bit payload bytes per frame
+constexpr std::size_t kMaxPayloadBytes = 256;  // largest 7-bit payload a decoder accepts per frame
+// Largest payload this side EMITS per frame. TRACK3R-OS drops SysEx frames of
+// 255+ bytes silently on USB-in (reported by the Tracker-side session), so
+// every outgoing frame stays well under 250 bytes on the wire (192 + 7).
+constexpr std::size_t kTxPayloadBytes = 192;
 constexpr std::size_t kMaxReassemblyBytes = 4096; // bounded fragmented-transfer buffer
 // seq byte layout (all 7-bit): bit 6 = last-fragment flag, bits 0–5 = fragment
 // index (0..63). Bit 7 is reserved and must be 0 on the wire.
@@ -75,7 +79,7 @@ std::vector<std::uint8_t> encodeFrame(MsgType type, std::uint8_t seq,
 // Split a long payload into fragmented frames (seq = index | kLastFragmentFlag
 // on the last one, index in bits 0–5). Single-frame payloads produce one frame
 // with seq kLastFragmentFlag. Returns an empty vector when the payload exceeds
-// kMaxFragments * kMaxPayloadBytes.
+// kMaxFragments * kTxPayloadBytes.
 std::vector<std::vector<std::uint8_t>> fragment(MsgType type,
                                                  const std::vector<std::uint8_t>& payload);
 

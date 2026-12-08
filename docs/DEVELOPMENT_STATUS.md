@@ -21,6 +21,17 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
 | dwc2 runtime role switch (ID pin, no reboot) | **cannot be shown — hardware-pending; automatic mode NOT implemented** | repo ships no config.txt overlays; dev host has no `/sys/class/usb_role` or dwc2 (`zero-usb-diag`: `otg_role unknown`, `dwc2_dr_mode unknown`). Explicit profile + reboot remains the only mode |
 | ARMv6 hard-float rebuild of the new code | **not run — hardware-pending** | new code is plain C++17 (std::filesystem, no NEON/ARMv7+); must be re-verified with the ARMv6 toolchain (`readelf -A`) on the Pi |
 
+## 2026-12-08 (night) — `zero_link.tmod` written; LINK frames capped at 192 bytes
+
+| Item | Status | Evidence (commands run this session) |
+| --- | --- | --- |
+| `tracker/zero-link/` app (capture / restore / ping, F4 port, F5 abort) | **built, host-tested, NOT run on a Tracker** | `tracker/zero-link/build.sh` with the TRACK3R-OS SDK at `c9c80b11` and `arm-none-eabi-g++` 15.3.rel1: `o3m_gen.py verify` passed, 5,328-byte `.tmod`, ABI 1.15, capabilities `0xA0` (`midi_out` + `project_blob`), packer accepted it (no libc, no writable globals) |
+| Core against the real ZERO-OS endpoint | **simulator-tested, pass** | suite `ZeroLinkCore` (13 cases): `./build/tests/zero_tests` → **250/250** |
+| Real app source through the SDK ABI with a fake host | **simulator-tested, pass** | suite `ZeroLinkApp` (5 cases, `-DZERO_O3M_SDK_DIR=...`): `ctest` → **33/33** |
+| Outgoing LINK frames ≤ 199 bytes on the wire | **changed + tested** | `kTxPayloadBytes = 192` (was 256); tests updated (`Track3rLink` frame counts) and a cross-check pins the app's constant to it. The reason (USB-in drops 255+ byte SysEx) comes from the Tracker-side session and is **not measured here** |
+| Tracker timing of the app (4 ms per call), real SysEx over USB, first-launch confirm | **NOT verified — hardware-pending** | no Tracker in this session |
+| Live LINK in the daemon | **still off (`--no-link`) and still unsafe to enable** | ALSA backend keeps the original engine pointer after a restore swap; snapshots read the live engine from the MIDI thread. Unchanged; fix before enabling |
+
 ## 2026-12-08 (evening) — TRACK3R-OS review, full-tree verification
 
 - **TRACK3R-OS changes reviewed** (`~/Code/track3r-os`, read-only). `dev`/`main`
@@ -30,8 +41,8 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
   prerequisite listed in [TRACK3R_TMOD_HANDOFF.md](TRACK3R_TMOD_HANDOFF.md).
   Read from commit messages and the spec; the firmware was not built or run
   here, and its own hardware checks are listed there as owed.
-  **Still true:** `zero-link.tmod` is not written and the installed service
-  keeps live LINK off.
+  **Superseded later the same day:** `zero_link.tmod` is now written (see the
+  section above); the installed service still keeps live LINK off.
 - **Verification of the full working tree (commit `397265f`).** Release build:
   31/31 ctest suites, 237/237 cases (x86_64). Debug build with
   `-fsanitize=address,undefined`: 31/31 suites, 237/237 cases, no reports. The Pi Zero runs the commit
