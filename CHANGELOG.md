@@ -2,7 +2,10 @@
 
 ## Unreleased — encoder fix, menu navigation and Settings screen, 2026-12-08
 
-- **Encoder fixed.** `GpioPanelInput` fed the raw active-low KEY level to the
+- **Encoder fixed (root cause: GPIO ABI mismatch).** Lines were requested with the
+  v2 ABI but read with the v1 ioctl (a macro name that does not exist), so every
+  read failed with `EINVAL` and no edge was ever seen; found with `strace`. Both
+  now use one switch, startup verifies a read, failures are logged. Also: `GpioPanelInput` fed the raw active-low KEY level to the
   debouncer as "pressed" (inverted push); rotation emitted Up/Down, which on
   Home jumped between screens. Rotation is now `PanelAction::Next`/`Prev`
   (clockwise = Next), the GPIO line request happens in `start()` so a failure

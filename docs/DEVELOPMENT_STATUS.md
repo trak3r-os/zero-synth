@@ -23,12 +23,15 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
 
 ## 2026-12-08 (later) — encoder fix, menu navigation, Settings screen
 
-- **Cause analysis (code + real captured edges).** The knob produced valid
-  quadrature on the Pi: 57 kernel edge events (service stopped) replay through
-  `QuadratureDecoder` as 13 detents, 7 one way and 6 the other. The faults were
-  in the application layer: inverted KEY polarity, rotation mapped to Up/Down
-  (which jumps between screens on Home), and the GPIO request failing silently
-  inside the poll thread. All three fixed; see [PANEL.md](PANEL.md).
+- **Cause analysis.** The knob produces valid quadrature on the Pi: 57 kernel
+  edge events (service stopped) replay through `QuadratureDecoder` as 13
+  detents, 7 one way and 6 the other. The decisive fault was in the GPIO layer:
+  lines requested with the v2 ABI but read with the v1 ioctl (a nonexistent
+  macro name selected the v1 branch), so each poll failed with `EINVAL`.
+  Found with `strace` on the running daemon; after the fix it shows
+  `GPIO_V2_LINE_GET_VALUES_IOCTL ... = 0`, `bits=0x7` at rest. Also fixed:
+  inverted KEY polarity, and rotation mapped to Up/Down (which jumps between
+  screens on Home). See [PANEL.md](PANEL.md).
 - **New:** Home menu (rotate/push/hold), Settings screen (brightness,
   auto-dim, dim level, sleep at minimum brightness, flip, encoder direction) with persistence,
   SSD1306 contrast/power/flip commands, idle timer in `PanelWorker`.
@@ -38,8 +41,8 @@ Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
   (`zero_tests --filter Panel`). The new daemon is installed and running
   with `--panel`; the journal shows no GPIO error and `/sys/kernel/debug/gpio`
   shows GPIO4/14/17 held by `zero-os-panel`.
-- **Not verified.** Real knob turns and pushes driving the menu (needs hands on
-  the unit), the contrast/off/flip I2C commands on the physical SSD1306, the
+- **Not verified.** Real knob turns and pushes driving the menu after this fix
+  (the GPIO reads are verified, the user's confirmation is pending), the contrast/off/flip I2C commands on the physical SSD1306, the
   dim and off timers on real time (unit tests use an injected clock), and
   settings persistence on the board. The other 186 `zero_tests` cases were not
   run on the board in this step. MIDI activity does not reset the idle timer,

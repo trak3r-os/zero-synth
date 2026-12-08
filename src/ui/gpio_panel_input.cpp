@@ -6,6 +6,14 @@
 #include <unistd.h>
 #include <chrono>
 #include <linux/gpio.h>
+// The line request and the value read MUST use the same ABI generation: a
+// handle obtained with the v2 request only answers v2 reads (a v1 read on it
+// fails with EINVAL on every poll).
+#if defined(GPIO_V2_GET_LINE_IOCTL) && defined(GPIO_V2_LINE_GET_VALUES_IOCTL)
+#define ZERO_GPIO_V2 1
+#else
+#define ZERO_GPIO_V2 0
+#endif
 #endif
 
 #include <cerrno>
@@ -27,7 +35,10 @@ bool GpioPanelInput::start() {
     std::snprintf(path, sizeof(path), "/dev/gpiochip%u", chip_);
     chipFd_ = ::open(path, O_RDWR | O_CLOEXEC);
     if (chipFd_ < 0) return false; // no GPIO on this host: simulator fallback
-    if (!requestLines()) {
+    bool c = true, d = true, k = true;
+    if (!requestLines() || !readLines(c, d, k)) { // prove one read works before reporting "running"
+        if (lineFd_ >= 0) { ::close(lineFd_); lineFd_ = -1; }
+        std::fprintf(stderr, "[zero-os] panel: cannot read the encoder GPIO lines: %s\n", std::strerror(errno));
         ::close(chipFd_);
         chipFd_ = -1;
         return false;
@@ -73,7 +84,7 @@ bool GpioPanelInput::pollAction(PanelAction& out) {
 // failure (line busy, no permission) is reported to the caller instead of
 // leaving a "running" panel that never sees an edge.
 bool GpioPanelInput::requestLines() {
-#if defined(GPIO_V2_GET_LINE_IOCTL)
+#if ZERO_GPIO_V2
     gpio_v2_line_request req{};
     std::snprintf(req.consumer, sizeof(req.consumer), "zero-os-panel");
     req.num_lines = 3;
@@ -107,10 +118,10 @@ bool GpioPanelInput::requestLines() {
 }
 
 bool GpioPanelInput::readLines(bool& clk, bool& dt, bool& key) {
-#if defined(GPIO_V2_GET_LINE_VALUES_IOCTL)
+#if ZERO_GPIO_V2
     gpio_v2_line_values vals{};
     vals.mask = 0x7;
-    if (ioctl(lineFd_, GPIO_V2_GET_LINE_VALUES_IOCTL, &vals) != 0) return false;
+    if (ioctl(lineFd_, GPIO_V2_LINE_GET_VALUES_IOCTL, &vals) != 0) return false;
     clk = (vals.bits & (1ull << 0)) != 0;
     dt = (vals.bits & (1ull << 1)) != 0;
     key = (vals.bits & (1ull << 2)) != 0;
@@ -136,6 +147,7 @@ void GpioPanelInput::run() {
             prevDt_ = dt;
         }
     }
+    bool reportedReadError = false;
     while (running_) {
         bool clk = true, dt = true, key = true;
         if (readLines(clk, dt, key)) {
@@ -156,6 +168,9 @@ void GpioPanelInput::run() {
             if (ke == KeyEvent::ShortPress) push(PanelAction::Select);
             else if (ke == KeyEvent::LongPress) push(PanelAction::Back);
             prevKey_ = key;
+        } else if (!reportedReadError) { // a persistent failure must not be silent
+            reportedReadError = true;
+            std::fprintf(stderr, "[zero-os] panel: GPIO read failed: %s\n", std::strerror(errno));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }

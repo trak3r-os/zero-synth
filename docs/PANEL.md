@@ -150,8 +150,19 @@ cursor (no camera, no hands on the knob).
 
 ## Encoder fix and Settings screen (2026-12-08)
 
-The first on-board test of the encoder showed an OLED picture but no response
-to the knob. Two causes were found in the code, plus one UX problem:
+The first on-board tests of the encoder showed an OLED picture but no response
+to the knob. The decisive cause was found last, with `strace` on the running
+daemon; the others were found earlier by reading the code:
+
+0. **GPIO ABI mismatch (the real reason nothing ever moved).** The lines were
+   requested with the GPIO v2 ABI but read with the v1 ioctl, because the code
+   tested for a macro that does not exist (`GPIO_V2_GET_LINE_VALUES_IOCTL`; the
+   real name is `GPIO_V2_LINE_GET_VALUES_IOCTL`). Every poll returned `EINVAL`
+   and was ignored, so no edge ever reached the decoder. Request and read now
+   share one compile-time switch, `start()` proves one successful read before
+   reporting the panel as running, and a persistent read failure is logged.
+   After the fix `strace` shows `GPIO_V2_LINE_GET_VALUES_IOCTL ... = 0` with
+   `bits=0x7` at rest.
 
 1. `GpioPanelInput` passed the raw KEY level to the debouncer, which treats
    "true" as pressed — but the key is active-low, so the push was inverted
