@@ -125,7 +125,10 @@
   Electrosmith, Corp, Emilie Gillet; `third_party/daisysp/LICENSE`).
 - **Files reused** (in `third_party/daisysp/`): `Drums/analogbassdrum.*`,
   `Drums/analogsnaredrum.*`, `Drums/hihat.*`, `Filters/svf.*`,
-  `Synthesis/oscillator.*`, `Utility/dsp.h`, all unmodified.
+  `Synthesis/oscillator.*`, `Utility/dsp.h`. Only `Utility/dsp.h` is changed
+  (attributed, MIT permits): the `vmaxnm`/`vminnm` inline asm is limited to
+  Cortex-M7 and ARMv8 (`ZERO_HAS_VMAXNM`), because the upstream guard
+  (`__arm__`) also matched the Pi Zero's ARMv6, which has no such instruction.
   `Utility/custom_dsp.h` is our empty replacement for the upstream user hook
   that `dsp.h` includes at its end.
 - **Host adapter** (original, MIT): `src/engines/drum_engine.{h,cpp}` —

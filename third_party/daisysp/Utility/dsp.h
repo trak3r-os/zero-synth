@@ -34,28 +34,37 @@ static constexpr float kRandFrac = 1.f / (float)RAND_MAX;
 //Convert from semitones to other units. e.g. 2 ^ (kOneTwelfth * x)
 static constexpr float kOneTwelfth = 1.f / 12.f;
 
+// ZERO-OS change: VMAXNM/VMINNM exist only on Cortex-M7 (FPv5) and ARMv8. The
+// upstream code used them on every ARM; the Raspberry Pi Zero's ARM1176 (ARMv6)
+// would fault on them, so they are limited to the cores that have them.
+#if defined(__ARM_ARCH_7EM__) || (defined(__ARM_ARCH) && __ARM_ARCH >= 8)
+#define ZERO_HAS_VMAXNM 1
+#else
+#define ZERO_HAS_VMAXNM 0
+#endif
+
 /** efficient floating point min/max
 c/o stephen mccaul
 */
 inline float fmax(float a, float b)
 {
     float r;
-#ifdef __arm__
+#if ZERO_HAS_VMAXNM
     asm("vmaxnm.f32 %[d], %[n], %[m]" : [d] "=t"(r) : [n] "t"(a), [m] "t"(b) :);
 #else
     r = (a > b) ? a : b;
-#endif // __arm__
+#endif // ZERO_HAS_VMAXNM
     return r;
 }
 
 inline float fmin(float a, float b)
 {
     float r;
-#ifdef __arm__
+#if ZERO_HAS_VMAXNM
     asm("vminnm.f32 %[d], %[n], %[m]" : [d] "=t"(r) : [n] "t"(a), [m] "t"(b) :);
 #else
     r = (a < b) ? a : b;
-#endif // __arm__
+#endif // ZERO_HAS_VMAXNM
     return r;
 }
 

@@ -1,5 +1,26 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-08 — standalone profile (Pi Zero as USB host): simulator-tested vs hardware-pending
+
+Executed in this session on the Linux x86_64 dev host (g++ 13.3, CMake 4.4.3):
+
+| Item | Status | Evidence (commands run this session) |
+| --- | --- | --- |
+| Release build, no ALSA (host default) | **simulator-tested, pass** | `scripts/build.sh Release build` → clean; `scripts/test.sh build` → **31/31 CTest** |
+| Release build with ALSA backends | **compile+test pass on host** | `cmake -S . -B build-alsa -DALSA_INCLUDE_DIR=<staged libasound2-dev headers> -DALSA_LIBRARY=/lib/x86_64-linux-gnu/libasound.so.2`, `cmake --build build-alsa` → clean; `ctest --test-dir build-alsa` → **31/31** |
+| Tracker discovery parsing (cards/seq/sysfs fixtures) | **simulator-tested, pass** | suite `TrackerDiscovery` (7 cases): fixture `/proc/asound/cards`, `/proc/asound/seq/clients`, sysfs-like tree under `tests/fixtures/`; PCM resolved as `hw:TRACK3R,0` independent of card index; VID:PID cross-check accept/reject |
+| ALSA seq caps semantics | **verified on host sequencer** | probe creating READ/WRITE/duplex ports: `(R-e-)`/`(-We-)`/`(RWe-)` in `/proc/asound/seq/clients` (2026-12-08) |
+| Reconnect state machine | **simulator-tested, pass** | suite `Reconnect` (5 cases): backoff 1/2/4/8/16 s capped 30 s, never zero delay, counters, all-notes-off latched once |
+| Config parser (`/etc/zero-os/zero-os.conf`) | **simulator-tested, pass** | suite `AppConfig` (5 cases); invalid profile/number rejected |
+| `scripts/set-profile.sh` dry-run/apply/idempotency/backups | **tested against temp `config.txt` (no root)** | `ctest` `suite_set_profile` → pass: dry-run prints diff and writes nothing; `--apply` writes marked block + `profile=`, creates timestamped `*.bak.zero-os.*` backups of config.txt and cmdline.txt; second run is a no-op; switch back works |
+| Standalone daemon runtime (host, ALSA `null` PCM) | **smoke-run on host, not hardware** | `--profile standalone` with no Tracker → counted backoff retries (1 s/2 s/4 s) + clean SIGTERM stop; `--pcm null` session runs in both profiles, exit 0 |
+| `zero-usb-diag` / `scripts/diagnose.sh` extensions | **run on host** | profile/OTG role/dr_mode/USB device list/Tracker detection/undervoltage lines print correctly (all "unknown/not found" on x86_64, as expected) |
+| **Pi Zero as USB host with a real Tracker** | **NOT tested — hardware-pending** | no Pi Zero / Tracker in this session |
+| **Pi Zero OTG data-port VBUS current capability** | **NOT verified — hardware-pending** | no measurement exists in this repo; procedure in docs/USB_HOST.md (inline USB power meter, `vcgencmd get_throttled`, dmesg under-voltage lines) |
+| **Tracker accepting power through its USB device port + current draw** | **NOT verified — hardware-pending** | same procedure; until measured, never connect the Tracker's own PSU and the Pi's PSU together |
+| dwc2 runtime role switch (ID pin, no reboot) | **cannot be shown — hardware-pending; automatic mode NOT implemented** | repo ships no config.txt overlays; dev host has no `/sys/class/usb_role` or dwc2 (`zero-usb-diag`: `otg_role unknown`, `dwc2_dr_mode unknown`). Explicit profile + reboot remains the only mode |
+| ARMv6 hard-float rebuild of the new code | **not run — hardware-pending** | new code is plain C++17 (std::filesystem, no NEON/ARMv7+); must be re-verified with the ARMv6 toolchain (`readelf -A`) on the Pi |
+
 ## 2026-12-08 — Pi Zero service check, ALSA backend fix, OLED screenshots
 
 Executed in this session against the Pi Zero Rev 1.3 (BCM2835) over USB
@@ -43,10 +64,28 @@ Ethernet (SSH, no root):
   about 1.5 dry events per second (29 in 20 s) at 8 % CPU, so a small buffer
   needs real-time scheduling to be usable. The `SCHED_FIFO` path could **not**
   be tested: the deployment user has `RLIMIT_RTPRIO` 0 and no root. 
-- **Installed service is the earlier deployment snapshot.** `/opt/zero-os` holds
-  Codex's 16-engine / 53-preset build with the pre-fix backend. Replacing it
-  needs root (`sudo -n` is refused for the deployment user), so it is staged,
-  not installed.
+- **Installed and verified on the board (commit `a476cd6` plus the `dsp.h`
+  fix below).** Built natively on the Pi Zero with its own g++ 14 from a
+  `git archive` of `HEAD`, installed with `scripts/install.sh` (62 presets,
+  the unit with `LimitRTPRIO=20`; the previous unit was backed up as
+  `zero-os.service.bak.*`). Checked after starting the service:
+  `readelf` of the daemon: `v6KZ`, `VFPv2`, 0 `vmaxnm`/`vminnm` in the
+  disassembly; the audio thread runs `SCHED_FIFO` priority 20 (`ps -L`: `FF 20`);
+  with the service on `chorus_poly` over the Loopback, the audio thread used
+  8 % user and **0 % system CPU** idle and 5 s after three notes (the old
+  build: 82-87 % system); a note sent through ALSA seq was captured with peak
+  12303/32767, 0 full-scale samples, 0 sample-to-sample jumps above 20000 and
+  its first audible sample 40 ms after the note was sent. A 25-note soak ran
+  without the service restarting. The daemon's own `xruns=` line was not
+  recovered (nothing reached the journal on `systemctl stop`), so a real xrun
+  count under load is **not known**. The unit tests on the board
+  (`zero_tests`) were still compiling when this was written.
+- **Defect found by that build: ARMv8 instruction in vendored DaisySP.**
+  `third_party/daisysp/Utility/dsp.h` used inline `vmaxnm`/`vminnm` on every
+  `__arm__` target; the assembler rejects them for ARMv6 and they would
+  fault on an ARM1176. They are now limited to Cortex-M7/ARMv8
+  (`ZERO_HAS_VMAXNM`), recorded in THIRD_PARTY.md. The host build never
+  showed this because x86 takes the portable branch.
 - **OLED font and macro bar.** `[`, `]`, `^`, `_` fell back to the `?` glyph, so
   engine ids such as `chorus_poly` and the macro bars were drawn wrong; the
   macro bar was 12 characters on a 16-column grid and lost its closing

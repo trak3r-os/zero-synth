@@ -49,6 +49,8 @@
   (`LimitRTPRIO=20` in zero-os.service). Buffer size verified on the board with
   a probe; SCHED_FIFO and the hot-thread defect are not; see
   docs/DEVELOPMENT_STATUS.md.
+- Vendored DaisySP `Utility/dsp.h`: `vmaxnm`/`vminnm` asm limited to Cortex-M7 and
+  ARMv8 (it broke the ARMv6 build and would fault on the Pi Zero).
 - Audio thread: flush-to-zero (`core/fp_mode.h`). Fixes the 82-87 % system CPU /
   xrun storm caused by denormals on the Pi Zero's VFP11 after a note.
 - OLED font: add `[`, `]`, `^`, `_` (ASCII 32..95); macro bar shortened to fit

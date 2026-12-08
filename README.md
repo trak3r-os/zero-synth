@@ -115,9 +115,9 @@ Honest accounting, per [AGENTS.md](AGENTS.md): *simulator* and *real hardware* a
 | --- | --- | --- |
 | Release build + test suite | 27/27 CTest | Linux x86_64, g++ 13.3 |
 | ASan + UBSan build + test suite | 27/27 CTest, 205/205 unit cases | Linux x86_64 |
-| Installed daemon is ARMv6 hard-float, no NEON | `readelf`: ELF32 ARM, `Tag_CPU_arch v6KZ`, `VFPv2`, VFP-register ABI, no Advanced SIMD tag | Pi Zero Rev 1.3 |
+| Native ARMv6 build of the tree on the board, installed with `scripts/install.sh` | daemon `v6KZ`/`VFPv2`, no ARMv8 instructions; audio thread `SCHED_FIFO` 20 | Pi Zero Rev 1.3 |
 | Systemd service, MIDI → engine → ALSA audio | note on sent through ALSA seq; audio captured from the ALSA Loopback, peak 11450/32767, 0 full-scale samples | Pi Zero Rev 1.3 |
-| Daemon CPU on the bench | root cause found (VFP denormals after a note: 82-87 % system CPU); flush-to-zero probe: ~0 % CPU, see status doc | Pi Zero Rev 1.3, probe binary |
+| Daemon CPU on the bench (chorus_poly, after notes) | audio thread 8 % user, 0 % system (before the flush-to-zero fix: 82-87 % system) | Pi Zero Rev 1.3 |
 | OLED screens | rendered through the real framebuffer code | **simulator only** |
 | Physical OLED + encoder, I2S DAC, MIDI DIN | not tested | pending hardware |
 | USB gadget (UAC2 + MIDI) with Audioface and a Tracker | not tested | pending hardware |
