@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased — USB mode switch, UAC2 on hardware, 2026-12-09
+## Unreleased — CPU readout, `--block`, UAC2 service, 2026-12-09
+
+- **OLED Home shows `CPU nn%`**: the audio thread's DSP load (render time per period, about 250 ms windows),
+  published through a lock-free `AudioTelemetryChannel` and `TelemetryBridge`; `CPU --` when the reading is stale.
+  Not whole-system CPU.
+- **`zero-os-daemon --block N`** (32..2048 frames, default 256); the stop line now prints `worst_block_ms` and
+  `budget_ms`. `systemd/zero-os.service` reads `ZERO_BLOCK` (default 256).
+- **Audioface profile: the daemon no longer exits when the PCM cannot be opened or the USB host is not capturing**; it
+  reopens with backoff (1 s up to 10 s) and keeps the panel running. It also connects the gadget's `f_midi`
+  sequencer port to its own MIDI port by itself (both ways, re-checked every 2 s).
+- **`tools/latency_probe.cpp` and `scripts/latency-bench.sh`** (MIDI-to-sound latency and xruns; the probe can run on a
+  host against the board's USB MIDI/audio with `--warmup`).
+- Measured on a real Pi Zero, UAC2 path: about 30 / 17 / 10 ms at 256 / 128 / 64 frames; `chorus_poly` with an 8-note
+  chord does not keep up at 128 (see `docs/PERFORMANCE.md`). The ALSA Loopback is not a valid latency bench.
+- The persistent USB AUDIO mode was applied to the bench board and survived a power cycle (host-side checks only).
+
+## USB mode switch, UAC2 on hardware, 2026-12-09
 
 - **Settings > USB MODE** (ETHERNET / AUDIO) on the panel, persisted as `usb_mode=` in the panel
   settings file; applied by a root-side `zero-usb-mode.path` + `.service` running the new

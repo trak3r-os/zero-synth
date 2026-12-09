@@ -36,8 +36,9 @@ whole user interface.
 - **62 factory presets**, versioned JSON, validated against the engine id.
 - **Four stable macros per engine (CC 21–24)**, so a Tracker track can sweep any engine the same way.
 - **Real-time safe audio path**: ALSA directly, preallocated buffers, a bounded MIDI event queue, no allocation or I/O in the audio thread, xruns counted and reported.
-- **Graphical OLED panel** with an encoder menu and a Settings screen (brightness, auto-dim, sleep, flip, encoder direction).
+- **Graphical OLED panel** with an encoder menu, a live audio-thread `CPU` readout and a Settings screen (brightness, auto-dim, sleep, flip, encoder direction, USB mode).
 - **Two USB profiles**: gadget behind an Audioface, or standalone with the Tracker plugged straight into the Pi Zero.
+- **Configurable audio block** (`--block`, `ZERO_BLOCK`): about 30 / 17 / 10 ms MIDI-to-sound at 256 / 128 / 64 frames on the real USB path, with the limits listed in [Performance](docs/PERFORMANCE.md).
 - **3D-printable enclosure** (STL) with an OLED window, screw bosses and vents.
 - **Hardware-independent core**: DSP, parameters, presets, panel model and the TRACK3R LINK protocol build and test on any Linux/macOS host.
 
@@ -91,12 +92,12 @@ scrollable lists) through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cp
 
 | Screen | What it shows |
 | --- | --- |
-| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status chip, and the menu selector |
+| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status chip, `CPU nn%` (audio-thread DSP load, not whole-system CPU), and the menu selector |
 | **Engine** | Pick any of the registered engines |
 | **Preset** | Factory presets of the active engine |
 | **Macros** | The four engine macros with sliders; the encoder edits live |
 | **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks, from an audio-owned telemetry snapshot |
-| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction. Applied live, saved on confirm |
+| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction, USB mode (Ethernet or audio; audio has no Ethernet and no SSH). Applied live, saved on confirm |
 
 <p align="center">
   <img src="docs/images/oled-home-menu.png" width="32%" alt="Home screen with the menu selector">
@@ -211,15 +212,20 @@ claim of "tested" without an executed command.
 
 | Check | Result | Where |
 | --- | --- | --- |
-| Release build and test suite | 31 suites, 237 cases pass | Linux x86_64 |
-| ASan + UBSan build and test suite | 31 suites, 237 cases pass, no reports | Linux x86_64 |
+| Release build and test suite | 36 suites, 282 cases pass | Linux x86_64 |
+| ASan + UBSan build and test suite | 36 suites, 282 cases pass, no reports | Linux x86_64 |
 | Native ARMv6 build, installed with `scripts/install.sh` | `v6KZ` / `VFPv2` binary, no ARMv8 instructions; audio thread `SCHED_FIFO` 20; the panel and settings tests pass on the board | Pi Zero Rev 1.3 |
 | systemd service, MIDI → engine → ALSA audio | A note sent through ALSA seq was captured from the ALSA Loopback (peak 11450/32767, no full-scale samples) | Pi Zero Rev 1.3 |
+| Daemon and unit tests built natively on the board (ALSA on), telemetry and panel tests included | 267 passed, 0 failed (no CMake or ALSA dev package on the board: generated Makefile, see the status doc) | Pi Zero Rev 1.3 |
+| MIDI-to-sound latency over the real USB audio path (UAC2 gadget, host-side clock, `sine`) | About 30 ms at 256 frames, 17 ms at 128, 10 ms at 64 (2, 2 and 1 runs); no missed notes. ALSA Loopback is not a valid bench for this | Pi Zero Rev 1.3 + Linux host |
+| 8-note chord, 20 s, USB audio path | `plaits` clean at 128 and 64; `chorus_poly` clean at 64 with 2-13 % margin on its slowest block, xruns at 128 and in one of two runs at 256 | Pi Zero Rev 1.3 |
+| Service on the UAC2 gadget: reopen when the host is not capturing, automatic `f_midi` wiring | Same process, 0 restarts, resumes playing when the host captures; USB MIDI notes reached the engine and came back as audio (peaks 0.12-0.14) | Pi Zero Rev 1.3 + Linux host |
+| Persistent USB AUDIO mode (`usb_mode=audio`) | Applied through the `zero-usb-mode` units and **kept after a power cycle**; checked from the host only (AUDIO mode has no SSH) | Pi Zero Rev 1.3 + Linux host |
 | Daemon CPU on the bench (`chorus_poly`, after notes) | Audio thread 8 % user, 0 % system (82-87 % system before the flush-to-zero fix) | Pi Zero Rev 1.3 |
 | OLED and encoder | Display and encoder navigation confirmed working on the bench unit by its owner | Pi Zero Rev 1.3 |
 | Standalone profile, discovery and reconnect | Unit-tested against fixtures of `/proc/asound`, sysfs and a boot config; the profile script is tested in dry-run, apply and idempotency | Host |
 
-Not covered by a physical test in this repository: a Tracker attached to the Pi Zero (either profile), the I2S DAC
+Not covered by a physical test in this repository: the `CPU` readout on the OLED and the USB MODE row used from the OLED itself (the way back to SSH), macOS and Windows hosts, a Tracker attached to the Pi Zero (either profile), the I2S DAC
 and MIDI DIN options, the enclosure fit, and the `zero_link.tmod` app on a Tracker (it builds and passes host tests only). The dated evidence and the
 open issues are in [DEVELOPMENT_STATUS](docs/DEVELOPMENT_STATUS.md).
 

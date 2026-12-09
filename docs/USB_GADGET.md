@@ -49,9 +49,17 @@ sudo scripts/usb-mode.sh ethernet               # force a mode by hand (e.g. fro
 The settings file is the source of truth: a mode forced by hand lasts only until the next `apply`
 (the next time the panel saves a setting, or a reboot).
 
-`scripts/install.sh` installs the script and both units. Status: the panel row is simulator-tested;
-the explicit `audio`/`ethernet` switch was run on the real board; the panel-driven path and the
-units are **not yet tested on hardware** (see `docs/DEVELOPMENT_STATUS.md`).
+`scripts/install.sh` installs the script and both units. Status (details and dates in
+`docs/DEVELOPMENT_STATUS.md`): the panel row is simulator-tested; on the real board the explicit
+`audio`/`ethernet` switch, the `.path` trigger (rewriting `panel.conf` started the service), the saved
+`usb_mode=audio` being applied after a **power cycle**, and audio + MIDI working afterwards were verified
+(units copied by hand, not through `install.sh`; checked from a Linux host only, because AUDIO mode has no
+SSH). **Not tested on hardware:** changing the mode with the OLED itself, a boot without the host connected,
+macOS and Windows hosts.
+
+**Getting back in after AUDIO is saved:** the Pi Zero has no Wi-Fi, so a board saved in AUDIO mode has no
+network access. Use Settings > USB MODE > ETHERNET on the OLED, or mount the SD card's root filesystem on
+another computer and change `usb_mode=audio` to `usb_mode=ethernet` in `/var/lib/zero-os/panel.conf`.
 
 The gadget links UAC2 **before** MIDI on purpose: with MIDI first a Linux host created the MIDI
 port but no audio PCM (`bogus bTerminalLink`).

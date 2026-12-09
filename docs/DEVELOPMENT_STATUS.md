@@ -87,6 +87,30 @@ The live service was stopped for the repeated runs (it also runs `chorus_poly` a
 - So **128 is not safe for every engine**; sine and plaits passed, chorus_poly did not. Only these three engines were
   tried and only with a chord of 8 notes at once.
 
+### Persistent USB audio mode on the bench board (2026-12-09 ~18:55, real hardware)
+
+Installed on the Pi (nothing else touched): `usb-mode.sh` and the current `setup-usb-gadget.sh` in
+`/opt/zero-os/libexec/zero-os/` (old `setup-usb-gadget.sh` kept as `.bak.<epoch>`), `zero-usb-mode.service` and
+`zero-usb-mode.path` in `/etc/systemd/system`, both enabled. `/var/lib/zero-os/panel.conf` (backup `.bak.<epoch>`) now
+holds `usb_mode=audio`, written the way the panel writes it (temp file + atomic rename).
+
+- Before the switch, with the board in `ethernet`: rewriting `panel.conf` triggered `zero-usb-mode.service` through the
+  `.path` unit and it answered `already in ethernet mode: nothing to do`. `usb-mode.sh` refuses to touch the controller
+  while the `uac2-bench` gadget is up (seen), so that one had to be taken down first.
+- After `usb_mode=audio`: the gadget changed, the host (Linux) saw card `ZERO-OS Synth` and its MIDI port, the Ethernet link
+  and SSH are **gone by design** (this mode has no Ethernet; the Pi Zero has no Wi-Fi). From the host side only:
+  3 chord runs (4 notes, USB MIDI -> `f_midi` -> daemon -> UAC2 -> host) peaked 0.120 / 0.142 / 0.140, and the latency probe
+  gave median 16.4 ms (min 14.3, max 18.5, 30 notes, 0 misses) with `chorus_poly`, block 128 (single notes only).
+- **Reboot (power cycle by the user, ~18:58): passed.** The board came back in audio mode by itself: the host saw the
+  composite gadget (`1d6b:0104`) and card `ZERO-OS Synth` about 80 s after the check started, with no Ethernet interface;
+  without any manual step 2 chord runs peaked 0.122 / 0.126 and the latency probe gave median 16.6 ms (min 14.8, max 18.8,
+  30 notes, 0 misses). Seen only from the host: nothing on the board could be inspected (no SSH).
+- **Not tested:** the panel-driven switch back on the OLED (Settings > USB MODE), a macOS/Windows host, a boot without
+  the host connected, whether the OLED shows the CPU readout. Nothing else could be checked on the board itself after the
+  switch because there is no way in.
+- **Way back to SSH (not yet exercised):** on the OLED, Settings > USB MODE > ETHERNET; or on a PC mount the SD card's root
+  filesystem and change `usb_mode=audio` to `usb_mode=ethernet` in `/var/lib/zero-os/panel.conf`.
+
 ### Service pointed at the UAC2 gadget (2026-12-09 ~18:35-18:50, real hardware)
 
 `ZERO_PCM` in `/etc/zero-os/zero-os.env` is `hw:CARD=UAC2Gadget,DEV=0` (backup `zero-os.env.bak.<epoch>`), the board is in
