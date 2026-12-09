@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
         {"oled-settings", "nnnns", 2, true},
         {"oled-settings-edit", "nnnnss", 2, true},
         {"oled-settings-more", "nnnnsnnnnn", 2, true},
+        {"oled-settings-period", "nnnnsnnnnnnsp", 2, true}, // PERIOD row, editing, one step down (128)
     };
     int failures = 0;
     for (const Step& st : steps) {

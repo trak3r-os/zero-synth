@@ -1,5 +1,27 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-09 (late) — Settings > PERIOD (64 / 128 / 256 / 512) on the panel
+
+Uncommitted. New `PERIOD` row in Settings (`blockFrames` in `PanelSettings`, `block=N` line in `panel.conf`, written only
+once a value was chosen; invalid values are ignored on load). Confirming it calls the daemon through
+`PanelWorker::setSettingsListener`; the daemon ends the audio session and reopens the device with the new period
+without restarting the process (the reopen loop from the audioface/standalone profiles). At start the saved `block=`
+wins over `--block` / `ZERO_BLOCK`. The row shows frames/ms (`128/2.9`) and, until a value is picked, the period the
+daemon runs with.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Settings model, file format, worker listener | **host-tested** | `Panel.PeriodRowStartsFromTheRunningBlockAndNeedsConfirmation`, `PanelHw.SettingsFileKeepsOnlyTheOfferedAudioPeriods`, `PanelHw.WorkerCallsTheSettingsListenerOnlyWhenASettingIsConfirmed` (the last two fail when the listener call or the period validation is removed); host and ASan+UBSan 285/285, 36 suites |
+| Same tests compiled and run natively | **hardware (build + unit tests)** | Pi Zero: `270 passed, 0 failed` |
+| Saved period applied at daemon start | **hardware** | `block=512` / `block=128` in `/var/lib/zero-os/panel.conf` + service restart: the Loopback stream negotiated `period_size` 512 / 128; no line: 256 (the service env); journal: `audio period: 512 frames (panel setting)` |
+| Changing the period from the OLED while running (reopen without restart) | **not tested on hardware** | needs the encoder; the daemon-side reopen on a period change has no automated test (ALSA code is not built on the host) |
+| Row drawing on the real OLED | **not tested** | simulator render only |
+
+Caveats: the board runs on the ALSA Loopback in ethernet mode, which keeps real time only at 256 and 512 (measured
+earlier: 42 % at 128, 13 % at 64); the period is applied either way but low values make the Loopback bench meaningless
+for timing. Changing the period stops sounding notes and re-initialises the engine. The README's `oled-sheet.png` and
+`docs/images/oled-settings*.png` still show the older 7-row Settings screen (they were not regenerated).
+
 ## 2026-12-09 (night) — `--block N` added; block size vs latency measured on the Pi (Loopback only)
 
 Uncommitted. `zero-os-daemon --block N` (32..2048 frames, default 256) sets the audio period; the log line now
@@ -105,8 +127,15 @@ holds `usb_mode=audio`, written the way the panel writes it (temp file + atomic 
   composite gadget (`1d6b:0104`) and card `ZERO-OS Synth` about 80 s after the check started, with no Ethernet interface;
   without any manual step 2 chord runs peaked 0.122 / 0.126 and the latency probe gave median 16.6 ms (min 14.8, max 18.8,
   30 notes, 0 misses). Seen only from the host: nothing on the board could be inspected (no SSH).
-- **Not tested:** the panel-driven switch back on the OLED (Settings > USB MODE), a macOS/Windows host, a boot without
-  the host connected, whether the OLED shows the CPU readout. Nothing else could be checked on the board itself after the
+- **Panel-driven switch back (OLED), 2026-12-09 19:03: passed.** The user set USB MODE > ETHERNET on the OLED and
+  reported it. On the board: `panel.conf` was rewritten by user `zero-os` (the daemon) at 19:03:54 with `usb_mode=ethernet`,
+  `zero-usb-mode.service` ran at 19:03:55 (`audio -> ethernet`, `ethernet mode active` two seconds later), `g_ether` was
+  active and SSH answered about 10 s after the check started. The journal also shows the boot-time apply at 18:56:41 (up
+  9 min at 19:04), i.e. `ethernet -> audio` applied by the unit at boot. In ethernet mode the card `UAC2Gadget` does not
+  exist: the service stayed `active/running`, `NRestarts=0`, logging `audio/MIDI open failed ... retrying in 8000/10000 ms`
+  (the reopen path with a missing card, not only with a host that is not capturing).
+- **Not tested:** a macOS/Windows host, a boot without the host connected, whether the OLED shows the CPU readout
+  (not reported yet). Board left in ethernet mode (SSH available). Nothing else could be checked on the board itself after the
   switch because there is no way in.
 - **Way back to SSH (not yet exercised):** on the OLED, Settings > USB MODE > ETHERNET; or on a PC mount the SD card's root
   filesystem and change `usb_mode=audio` to `usb_mode=ethernet` in `/var/lib/zero-os/panel.conf`.

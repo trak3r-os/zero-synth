@@ -26,11 +26,15 @@ struct PanelSettings {
     bool flip = false;              // rotate the picture 180 degrees
     bool reverseEncoder = false;    // swap rotation direction
     UsbMode usbMode = UsbMode::Ethernet; // requested USB gadget mode (applied by usb-mode.sh)
+    // Audio period in frames (one of SettingChoices::kBlock) chosen on the panel; 0 = never chosen,
+    // the daemon keeps its --block / ZERO_BLOCK value. Applied live by the daemon, not by the panel.
+    std::uint16_t blockFrames = 0;
 
     bool operator==(const PanelSettings& o) const {
         return brightness == o.brightness && dimAfterMin == o.dimAfterMin &&
                dimLevel == o.dimLevel && sleepAfterMin == o.sleepAfterMin && flip == o.flip &&
-               reverseEncoder == o.reverseEncoder && usbMode == o.usbMode;
+               reverseEncoder == o.reverseEncoder && usbMode == o.usbMode &&
+               blockFrames == o.blockFrames;
     }
     bool operator!=(const PanelSettings& o) const { return !(*this == o); }
 };
@@ -41,11 +45,17 @@ struct SettingChoices {
     static constexpr std::uint8_t kDimAfter[] = {0, 1, 2, 5, 10, 15, 30};
     static constexpr std::uint8_t kDimLevel[] = {5, 10, 20, 30, 50};
     static constexpr std::uint8_t kSleepAfter[] = {0, 5, 10, 30, 60, 120};
+    static constexpr std::uint16_t kBlock[] = {64, 128, 256, 512}; // audio period, frames
 };
 
 // Moves `value` one entry along `table` (nearest entry first), clamped at the
 // ends. `delta` is +1 or -1.
 std::uint8_t stepChoice(const std::uint8_t* table, unsigned count, std::uint8_t value, int delta);
+
+// Same for the 16-bit audio period table.
+std::uint16_t stepChoice16(const std::uint16_t* table, unsigned count, std::uint16_t value, int delta);
+// True when `frames` is one of SettingChoices::kBlock.
+bool isValidBlock(unsigned frames);
 
 // SSD1306 contrast register value for a brightness percentage.
 std::uint8_t contrastForPercent(unsigned percent);

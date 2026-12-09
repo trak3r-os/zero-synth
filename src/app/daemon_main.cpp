@@ -71,6 +71,15 @@ std::string readTextFile(const std::string& path) {
     return 0;
 }
 
+// Where the panel keeps its settings: systemd's StateDirectory when present, else $HOME.
+std::string panelSettingsPath() {
+    if (const char* state = std::getenv("STATE_DIRECTORY"); state && *state)
+        return std::string(state) + "/panel.conf";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::string(home) + "/.zero-os-panel.conf";
+    return {};
+}
+
 volatile std::sig_atomic_t g_stopFlag = 0;
 void onStopSignal(int) { g_stopFlag = 1; }
 
@@ -169,7 +178,19 @@ int main(int argc, char** argv) {
                 engine->info().version.c_str(), engine->info().maxVoices);
 
     const double sampleRate = 44100.0; // Tracker UAC2 negotiates 44.1 kHz
-    const unsigned int block = blockFrames;
+    unsigned int block = blockFrames; // mutable: the panel's PERIOD setting can change it at run time
+    const char* blockSource = "default / --block";
+    if (usePanel) {
+        // The period chosen on the panel (Settings > PERIOD) wins over --block / ZERO_BLOCK.
+        ui::PanelSettings saved;
+        const std::string path = panelSettingsPath();
+        if (!path.empty() && ui::loadPanelSettings(path, saved) && saved.blockFrames != 0) {
+            block = saved.blockFrames;
+            blockSource = "panel setting";
+        }
+    }
+    std::printf("[zero-os] audio period: %u frames (%s)\n", block, blockSource);
+    std::atomic<unsigned int> requestedBlock{block}; // set by the panel thread, read by the control loop
     if (!engine->initialize(sampleRate, block)) {
         std::fprintf(stderr, "[zero-os] engine failed to initialize at %.0f Hz\n", sampleRate);
         return 1;
@@ -222,12 +243,11 @@ int main(int argc, char** argv) {
         panelWorker = std::make_unique<ui::PanelWorker>(panel, gpioInput, oled);
         // Brightness / auto-dim / flip / encoder direction persist across
         // restarts: systemd's StateDirectory when present, else $HOME.
-        std::string settingsPath;
-        if (const char* state = std::getenv("STATE_DIRECTORY"); state && *state) {
-            settingsPath = std::string(state) + "/panel.conf";
-        } else if (const char* home = std::getenv("HOME"); home && *home) {
-            settingsPath = std::string(home) + "/.zero-os-panel.conf";
-        }
+        const std::string settingsPath = panelSettingsPath();
+        panel.setActiveBlock(block); // what the PERIOD row shows until the user picks one
+        panelWorker->setSettingsListener([&requestedBlock](const ui::PanelSettings& st) {
+            if (st.blockFrames != 0) requestedBlock.store(st.blockFrames, std::memory_order_relaxed);
+        });
         panelWorker->setSettingsPath(settingsPath);
         panelWorker->start();
         std::printf("[zero-os] local panel running (OLED 0x3C on i2c-1, encoder GPIO4/14/17, settings %s)\n",
@@ -370,7 +390,7 @@ int main(int argc, char** argv) {
         const bool wireGadgetMidi = !trackerMidi;
         bool gadgetMidiLogged = false;
         auto nextGadgetCheck = std::chrono::steady_clock::now();
-        while (running && !g_stopFlag) {
+        while (running && !g_stopFlag && requestedBlock.load(std::memory_order_relaxed) == block) {
             if (wireGadgetMidi && std::chrono::steady_clock::now() >= nextGadgetCheck) {
                 nextGadgetCheck += std::chrono::seconds(2);
                 const bool connected = midi.connectGadgetMidi();
@@ -494,6 +514,12 @@ int main(int argc, char** argv) {
             }
             bool deviceError = runSession(pcm, trackerMidi);
             if (g_stopFlag) break;
+            if (requestedBlock.load() != block) { // the user changed the period on the panel: reopen now
+                std::printf("[zero-os] audio period changed on the panel: %u -> %u frames\n", block,
+                            requestedBlock.load());
+                block = requestedBlock.load();
+                continue;
+            }
             reconn.takeAllNotesOff(); // latched by onFailure; engine->reset() already ran
             auto d = reconn.onFailure(usb::ReconnectController::Clock::now());
             std::fprintf(stderr,
@@ -533,8 +559,14 @@ int main(int argc, char** argv) {
             reconn.beginAttempt(began);
             (void)runSession(pcmDevice, std::nullopt);
             if (g_stopFlag) break;
-            const auto now = usb::ReconnectController::Clock::now();
             everStreamed = everStreamed || sessionStreamed;
+            if (requestedBlock.load() != block) { // the user changed the period on the panel: reopen now
+                std::printf("[zero-os] audio period changed on the panel: %u -> %u frames\n", block,
+                            requestedBlock.load());
+                block = requestedBlock.load();
+                continue;
+            }
+            const auto now = usb::ReconnectController::Clock::now();
             if (!sessionStreamed) {
                 ++openFailures;
                 if (!requireAlsa && openFailures >= 30) break;

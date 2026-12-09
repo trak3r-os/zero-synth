@@ -29,6 +29,30 @@ std::uint8_t stepChoice(const std::uint8_t* table, unsigned count, std::uint8_t 
     return table[next];
 }
 
+std::uint16_t stepChoice16(const std::uint16_t* table, unsigned count, std::uint16_t value, int delta) {
+    if (count == 0) return value;
+    unsigned best = 0;
+    unsigned bestDist = 0xFFFFFFFFu;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned dist = table[i] > value ? table[i] - value : value - table[i];
+        if (dist < bestDist) { bestDist = dist; best = i; }
+    }
+    if (table[best] != value) {
+        if (delta > 0 && table[best] < value && best + 1 < count) return table[best + 1];
+        if (delta < 0 && table[best] > value && best > 0) return table[best - 1];
+        return table[best];
+    }
+    int next = static_cast<int>(best) + (delta > 0 ? 1 : -1);
+    next = std::clamp(next, 0, static_cast<int>(count) - 1);
+    return table[next];
+}
+
+bool isValidBlock(unsigned frames) {
+    for (std::uint16_t b : SettingChoices::kBlock)
+        if (b == frames) return true;
+    return false;
+}
+
 std::uint8_t contrastForPercent(unsigned percent) {
     percent = std::min(percent, 100u);
     return static_cast<std::uint8_t>((percent * 255u + 50u) / 100u);
@@ -39,6 +63,7 @@ PanelSettings sanitize(PanelSettings s) {
     s.dimAfterMin = std::min<std::uint8_t>(s.dimAfterMin, 240);
     s.dimLevel = std::clamp<std::uint8_t>(s.dimLevel, 1, 100);
     s.sleepAfterMin = std::min<std::uint8_t>(s.sleepAfterMin, 240);
+    if (!isValidBlock(s.blockFrames)) s.blockFrames = 0; // only the offered periods are accepted
     return s;
 }
 
@@ -62,6 +87,10 @@ bool loadPanelSettings(const std::string& path, PanelSettings& out) {
             continue;
         }
         const long v = std::strtol(eq + 1, nullptr, 10);
+        if (!std::strcmp(key, "block")) { // 16-bit value: only the offered periods, anything else is ignored
+            if (v > 0 && isValidBlock(static_cast<unsigned>(v))) s.blockFrames = static_cast<std::uint16_t>(v);
+            continue;
+        }
         if (v < 0 || v > 255) continue;
         if (!std::strcmp(key, "brightness")) s.brightness = static_cast<std::uint8_t>(v);
         else if (!std::strcmp(key, "dim_after_min")) s.dimAfterMin = static_cast<std::uint8_t>(v);
@@ -85,6 +114,9 @@ bool savePanelSettings(const std::string& path, const PanelSettings& s) {
                                s.brightness, s.dimAfterMin, s.dimLevel, s.sleepAfterMin,
                                s.flip ? 1u : 0u, s.reverseEncoder ? 1u : 0u,
                                s.usbMode == UsbMode::Audio ? "audio" : "ethernet");
+    // Only written once the user chose a period; an absent line leaves the daemon's own value.
+    if (n > 0 && s.blockFrames != 0 && isValidBlock(s.blockFrames))
+        std::fprintf(f, "block=%u\n", static_cast<unsigned>(s.blockFrames));
     const bool ok = n > 0 && std::fflush(f) == 0;
     const bool closed = std::fclose(f) == 0;
     if (!ok || !closed) { std::remove(tmp.c_str()); return false; }

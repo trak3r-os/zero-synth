@@ -391,8 +391,8 @@ ZERO_TEST(Panel, SettingsEditAppliesLiveCommitsAndCancelRestores) {
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.settings().flip);
     ZERO_CHECK(p.consumeSettingsSave());
-    // BACK row leaves the screen (ENCODER and USB MODE sit in between).
-    for (int i = 0; i < 3; ++i) p.handleAction(PanelAction::Next);
+    // BACK row leaves the screen (ENCODER, PERIOD and USB MODE sit in between).
+    for (int i = 0; i < 4; ++i) p.handleAction(PanelAction::Next);
     ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::Back));
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.screen() == PanelScreen::Home);
@@ -425,6 +425,47 @@ ZERO_TEST(Panel, UsbModeNeedsConfirmationAndCancelKeepsTheOldMode) {
     ZERO_CHECK(p.consumeSettingsSave());
     ZERO_CHECK(p.settings().usbMode == UsbMode::Audio);
     // The row renders inside the 16-column text view and the 128x64 screen's value column.
+    for (const auto& l : p.renderLines()) ZERO_CHECK(l.size() <= 16);
+}
+
+ZERO_TEST(Panel, PeriodRowStartsFromTheRunningBlockAndNeedsConfirmation) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.setActiveBlock(256);                                  // what the daemon runs with
+    openMenu(p, HomeItem::Settings);
+    ZERO_CHECK(p.settings().blockFrames == 0);              // nothing chosen yet
+    for (int i = 0; i < static_cast<int>(SettingsRow::Period); ++i) p.handleAction(PanelAction::Next);
+    ZERO_CHECK(PanelModel::settingsRowName(p.cursor()) == "PERIOD");
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "256/5.8"); // shows the running value, with its length
+    p.handleAction(PanelAction::Select);                    // edit: nothing is requested yet
+    ZERO_CHECK(p.settingsEditing() && !p.consumeSettingsSave());
+    p.handleAction(PanelAction::Prev);                      // counter-clockwise: smaller period
+    ZERO_CHECK(p.settings().blockFrames == 128);
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "128/2.9");
+    p.handleAction(PanelAction::Prev);
+    p.handleAction(PanelAction::Prev);                      // clamps at the end of the table
+    ZERO_CHECK(p.settings().blockFrames == 64);
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "64/1.5");
+    ZERO_CHECK(!p.consumeSettingsSave());                   // previewed, not persisted
+    p.handleAction(PanelAction::Back);                      // cancel: back to "never chosen"
+    ZERO_CHECK(p.settings().blockFrames == 0);
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "256/5.8");
+    p.handleAction(PanelAction::Select);
+    for (int i = 0; i < 3; ++i) p.handleAction(PanelAction::Next); // 256 -> 512, clamped
+    ZERO_CHECK(p.settings().blockFrames == 512);
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "512/11.6");
+    p.handleAction(PanelAction::Prev);
+    p.handleAction(PanelAction::Select);                    // confirm 256: persisted
+    ZERO_CHECK(p.consumeSettingsSave());
+    ZERO_CHECK(p.settings().blockFrames == 256);
+    // A running block that is not on the list (--block 192) steps to its neighbours.
+    PanelModel q(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    q.setActiveBlock(192);
+    openMenu(q, HomeItem::Settings);
+    for (int i = 0; i < static_cast<int>(SettingsRow::Period); ++i) q.handleAction(PanelAction::Next);
+    q.handleAction(PanelAction::Select);
+    q.handleAction(PanelAction::Prev);
+    ZERO_CHECK(q.settings().blockFrames == 128);
     for (const auto& l : p.renderLines()) ZERO_CHECK(l.size() <= 16);
 }
 

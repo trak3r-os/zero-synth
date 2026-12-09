@@ -40,11 +40,20 @@ The next navigation and telemetry pass is specified in the
 
 - **Settings**: `BRIGHTNESS` (10-100 %), `AUTO DIM` (off / 1-30 min idle),
   `DIM LEVEL` (5-50 %), `SLEEP` (off / 5-120 min idle: drops to minimum brightness), `FLIP` (rotate the
-  picture 180 degrees), `ENCODER` (normal / reverse rotation) and `BACK`.
+  picture 180 degrees), `ENCODER` (normal / reverse rotation), `PERIOD` (audio block of 64 / 128 / 256 / 512
+  frames, shown as `frames/ms`), `USB MODE` (ethernet / audio) and `BACK`.
   Rotate to move the highlight, push on a stepped value to edit it (`< 80% >`):
   rotation changes it **live** on the OLED, push confirms and saves, long push
   cancels and restores the old value. `FLIP` and `ENCODER` toggle with one push.
   Defaults: 80 %, dim after 2 min to 10 %, minimum brightness after 10 min.
+
+  `PERIOD` is saved as `block=N` in the settings file, only once the user picked a value. When
+  confirmed, the panel thread tells the daemon (`PanelWorker::setSettingsListener`), which ends the
+  audio session and reopens the device with the new period at once (no process restart; sounding notes
+  stop and the engine is re-initialised). At start the daemon uses the saved `block=` if present, else
+  `--block` / `ZERO_BLOCK`, and the row shows the running value until a choice is made.
+  Which periods a device can actually run in real time is a property of the device: ALSA Loopback only
+  keeps real time at 256 and 512; see [Performance](PERFORMANCE.md).
 
   The idle timer is reset by any encoder or key activity. The panel is **never
   switched off**: the deepest stage is contrast 0 (still faintly readable), and

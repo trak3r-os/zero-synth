@@ -88,10 +88,11 @@ void PanelWorker::run() {
             model_.handleAction(a);
             got = true;
         }
-        if (model_.consumeSettingsSave() && !settingsPath_.empty()) {
-            if (!savePanelSettings(settingsPath_, model_.settings()))
+        if (model_.consumeSettingsSave()) {
+            if (!settingsPath_.empty() && !savePanelSettings(settingsPath_, model_.settings()))
                 std::fprintf(stderr, "[zero-os] panel: could not save settings to %s\n",
                              settingsPath_.c_str());
+            if (settingsListener_) settingsListener_(model_.settings());
         }
         // Idle policy and settings -> controller.
         const ScreenState state = idle_.update(now, model_.settings());

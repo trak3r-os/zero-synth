@@ -259,6 +259,7 @@ std::string PanelModel::settingsRowName(int row) {
     case SettingsRow::Sleep: return "SLEEP";
     case SettingsRow::Flip: return "FLIP";
     case SettingsRow::Encoder: return "ENCODER";
+    case SettingsRow::Period: return "PERIOD";
     case SettingsRow::UsbMode: return "USB MODE";
     case SettingsRow::Back: return "BACK";
     }
@@ -274,6 +275,12 @@ std::string PanelModel::settingsRowValue(int row) const {
     case SettingsRow::Sleep: return minutes(settings_.sleepAfterMin);
     case SettingsRow::Flip: return settings_.flip ? "ON" : "OFF";
     case SettingsRow::Encoder: return settings_.reverseEncoder ? "REVERSE" : "NORMAL";
+    case SettingsRow::Period: { // frames / milliseconds per block at 44.1 kHz, e.g. "128/2.9"
+        const unsigned f = shownBlock();
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%u/%.1f", f, static_cast<double>(f) * 1000.0 / 44100.0);
+        return buf;
+    }
     case SettingsRow::UsbMode: return settings_.usbMode == UsbMode::Audio ? "AUDIO" : "ETHERNET";
     case SettingsRow::Back: return "";
     }
@@ -299,6 +306,12 @@ void PanelModel::stepSetting(int row, int delta) {
         s.sleepAfterMin = stepChoice(SettingChoices::kSleepAfter, std::size(SettingChoices::kSleepAfter),
                                    s.sleepAfterMin, delta);
         break;
+    case SettingsRow::Period: {
+        // Starts from what is running when nothing was chosen yet, so the first click moves one step from it.
+        const std::uint16_t base = static_cast<std::uint16_t>(shownBlock());
+        s.blockFrames = stepChoice16(SettingChoices::kBlock, std::size(SettingChoices::kBlock), base, delta);
+        break;
+    }
     case SettingsRow::UsbMode: // two values: any rotation flips it (edit mode = confirm before it persists)
         s.usbMode = s.usbMode == UsbMode::Audio ? UsbMode::Ethernet : UsbMode::Audio;
         break;

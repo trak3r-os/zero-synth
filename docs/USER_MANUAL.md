@@ -23,7 +23,7 @@ audio status chip and `CPU nn%` (audio-thread DSP load, not whole-system CPU;
 - **Preset** — the factory presets of the active engine; push to load.
 - **Macros** — the four macros (CC 21–24) with real names and values; push to edit, turn to change, push to confirm.
 - **Perf** — voices, render load, peak, xruns, late blocks, clips; a second page has rate, period and a confirmed counter reset.
-- **Settings** — brightness, auto-dim, dim level, sleep, flip, encoder direction (below).
+- **Settings** — brightness, auto-dim, dim level, sleep, flip, encoder direction, audio period, USB mode (below).
 
 ### Settings
 
@@ -35,6 +35,8 @@ audio status chip and `CPU nn%` (audio-thread DSP load, not whole-system CPU;
 | `SLEEP` | off, 5, 10, 30, 60, 120 min | Drops to the minimum brightness. The panel is never switched off. |
 | `FLIP` | on / off | Rotates the picture 180°. One push toggles it. |
 | `ENCODER` | normal / reverse | Swaps the rotation direction. One push toggles it. |
+| `PERIOD` | 64, 128, 256, 512 frames | Audio block size, shown as frames/milliseconds (`128/2.9`). Smaller = lower latency but less time to render each block. Applied when you confirm: the audio restarts for a moment and sounding notes stop. Until you pick one it shows the value the daemon started with (`--block` / `ZERO_BLOCK`); once picked, the panel value wins over those. |
+| `USB MODE` | ethernet / audio | `audio` has no Ethernet (and no SSH); see [USB gadget](USB_GADGET.md). |
 
 Push confirms and saves a value, hold cancels it. Any input restores the full
 brightness. Defaults: 80 %, dim after 2 min, sleep after 10 min. Settings are

@@ -54,8 +54,8 @@ The settings file is the source of truth: a mode forced by hand lasts only until
 `audio`/`ethernet` switch, the `.path` trigger (rewriting `panel.conf` started the service), the saved
 `usb_mode=audio` being applied after a **power cycle**, and audio + MIDI working afterwards were verified
 (units copied by hand, not through `install.sh`; checked from a Linux host only, because AUDIO mode has no
-SSH). **Not tested on hardware:** changing the mode with the OLED itself, a boot without the host connected,
-macOS and Windows hosts.
+SSH). The way back with the OLED (Settings > USB MODE > ETHERNET) was also run on the board and SSH returned.
+**Not tested on hardware:** a boot without the host connected, macOS and Windows hosts.
 
 **Getting back in after AUDIO is saved:** the Pi Zero has no Wi-Fi, so a board saved in AUDIO mode has no
 network access. Use Settings > USB MODE > ETHERNET on the OLED, or mount the SD card's root filesystem on

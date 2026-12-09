@@ -357,6 +357,79 @@ ZERO_TEST(PanelHw, SettingsFileRoundTripsAndSanitizes) {
     ZERO_CHECK(!loadPanelSettings("does/not/exist.conf", missing));
 }
 
+ZERO_TEST(PanelHw, SettingsFileKeepsOnlyTheOfferedAudioPeriods) {
+    const std::string path = "zero_panel_period_test.conf";
+    PanelSettings s;
+    ZERO_CHECK(s.blockFrames == 0);
+    ZERO_CHECK(savePanelSettings(path, s));                 // never chosen: no block line at all
+    {
+        std::FILE* r = std::fopen(path.c_str(), "r");
+        ZERO_CHECK(r != nullptr);
+        char buf[256] = {0};
+        std::fread(buf, 1, sizeof(buf) - 1, r);
+        std::fclose(r);
+        ZERO_CHECK(std::string(buf).find("block=") == std::string::npos);
+    }
+    for (std::uint16_t b : SettingChoices::kBlock) {        // 64, 128, 256, 512 (> 255: not an 8-bit key)
+        s.blockFrames = b;
+        ZERO_CHECK(savePanelSettings(path, s));
+        PanelSettings back;
+        ZERO_CHECK(loadPanelSettings(path, back) && back.blockFrames == b && back == s);
+    }
+    for (const char* bad : {"block=0\n", "block=100\n", "block=1024\n", "block=-128\n", "block=abc\n", "block=\n"}) {
+        std::FILE* g = std::fopen(path.c_str(), "w");
+        ZERO_CHECK(g != nullptr);
+        std::fputs(bad, g);
+        std::fclose(g);
+        PanelSettings keep;
+        keep.blockFrames = 128;                             // an invalid line keeps the current value
+        ZERO_CHECK(loadPanelSettings(path, keep) && keep.blockFrames == 128);
+    }
+    PanelSettings dirty;
+    dirty.blockFrames = 300;                                // sanitize() drops values that are not offered
+    ZERO_CHECK(sanitize(dirty).blockFrames == 0);
+    ZERO_CHECK(isValidBlock(64) && isValidBlock(512) && !isValidBlock(0) && !isValidBlock(192));
+    ZERO_CHECK(stepChoice16(SettingChoices::kBlock, 4, 256, +1) == 512);
+    ZERO_CHECK(stepChoice16(SettingChoices::kBlock, 4, 64, -1) == 64);
+    std::remove(path.c_str());
+}
+
+ZERO_TEST(PanelHw, WorkerCallsTheSettingsListenerOnlyWhenASettingIsConfirmed) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel model(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    model.setActiveBlock(256);
+    Ssd1306Display display;
+    std::atomic<int> calls{0};
+    std::atomic<unsigned> lastBlock{0};
+    {   // Phase 1: navigate to PERIOD and preview 128 without confirming. All input goes through the worker.
+        FakeInput input;
+        for (int i = 0; i < 4; ++i) input.push(PanelAction::Next);          // Home menu: Settings
+        input.push(PanelAction::Select);
+        for (int i = 0; i < static_cast<int>(SettingsRow::Period); ++i) input.push(PanelAction::Next);
+        input.push(PanelAction::Select);                                      // edit
+        input.push(PanelAction::Prev);                                        // 256 -> 128 (preview)
+        PanelWorker w(model, input, display);                                 // no settings path: listener still runs
+        w.setSettingsListener([&](const PanelSettings& s) { ++calls; lastBlock = s.blockFrames; });
+        ZERO_CHECK(w.start());
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        w.stop();
+        ZERO_CHECK(calls.load() == 0);                                        // only previewed
+    }
+    ZERO_CHECK(model.settingsEditing() && model.settings().blockFrames == 128);
+    {   // Phase 2: confirm.
+        FakeInput input;
+        input.push(PanelAction::Select);
+        PanelWorker w(model, input, display);
+        w.setSettingsListener([&](const PanelSettings& s) { ++calls; lastBlock = s.blockFrames; });
+        ZERO_CHECK(w.start());
+        for (int i = 0; i < 100 && calls.load() == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        w.stop();
+    }
+    ZERO_CHECK(calls.load() == 1);
+    ZERO_CHECK(lastBlock.load() == 128);
+}
+
 ZERO_TEST(PanelHw, IdleTimerDimsThenSleepsAndWakesOnActivity) {
     PanelSettings s;
     s.dimAfterMin = 2;

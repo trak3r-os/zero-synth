@@ -40,6 +40,12 @@ public:
     using TelemetrySource = std::function<bool(PanelTelemetry&, std::uint64_t nowMs)>;
     void setTelemetrySource(TelemetrySource source);
 
+    // Called from the panel thread each time the user confirms a setting (after the file was written, or
+    // without a file when no path is set). The daemon uses it to apply the audio period; it must not block
+    // and runs on the panel thread, never the audio thread. Set before start().
+    using SettingsListener = std::function<void(const PanelSettings&)>;
+    void setSettingsListener(SettingsListener listener) { settingsListener_ = std::move(listener); }
+
     // Returns false when no input source is live (headless host).
     bool start();
     void stop();
@@ -61,6 +67,7 @@ private:
     std::function<std::uint64_t()> clock_;
     std::mutex telemetryMutex_;
     TelemetrySource telemetrySource_;
+    SettingsListener settingsListener_;
     std::uint64_t nextTelemetryMs_ = 0;
     IdleTimer idle_;
     ScreenState applied_ = ScreenState::Awake;

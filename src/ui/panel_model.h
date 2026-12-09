@@ -35,8 +35,8 @@ constexpr int kHomeItemCount = 5;
 const char* homeItemName(int index);
 
 // Rows of the Settings screen, in display order.
-enum class SettingsRow : std::uint8_t { Brightness, AutoDim, DimLevel, Sleep, Flip, Encoder, UsbMode, Back };
-constexpr int kSettingsRowCount = 8;
+enum class SettingsRow : std::uint8_t { Brightness, AutoDim, DimLevel, Sleep, Flip, Encoder, Period, UsbMode, Back };
+constexpr int kSettingsRowCount = 9;
 
 // A panel-originated engine write. Hosts that render audio on a dedicated
 // worker install a command sink so these are applied on the same command
@@ -132,6 +132,12 @@ public:
         return r;
     }
     bool settingsEditing() const { return settingsEditing_; }
+    // Audio period (frames) the daemon is running with. Shown by the PERIOD row until the user picks one;
+    // the daemon sets it at start and again after it applied a change.
+    void setActiveBlock(unsigned frames) { activeBlock_ = frames; }
+    unsigned activeBlock() const { return activeBlock_; }
+    // Period the PERIOD row shows: the user's choice, else the daemon's value.
+    unsigned shownBlock() const { return settings_.blockFrames != 0 ? settings_.blockFrames : activeBlock_; }
     static std::string settingsRowName(int row);
     std::string settingsRowValue(int row) const;
 
@@ -173,6 +179,7 @@ private:
     std::uint32_t settingsRevision_ = 1;
     bool settingsEditing_ = false;
     bool settingsSavePending_ = false;
+    unsigned activeBlock_ = 256;
 
     void enterHomeItem(int item);
     void handleSettings(PanelAction action);
