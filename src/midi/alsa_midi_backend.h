@@ -27,6 +27,12 @@ public:
     // Connect our output to a remote port — ZERO-OS -> remote (feedback /
     // TRACK3R LINK SysEx). Same -EBUSY handling.
     bool connectTo(int client, int port);
+    // Audioface profile (the Pi is a USB gadget): connect the gadget's USB MIDI
+    // function (kernel sequencer client "f_midi") both ways, host -> ZERO-OS and
+    // ZERO-OS -> host. Idempotent; returns true when the client exists and the
+    // host -> ZERO-OS connection is in place, false when there is no such
+    // client yet (gadget not bound). Safe to call repeatedly from the control thread.
+    bool connectGadgetMidi();
     void disconnectFrom(int client, int port);
     void disconnectTo(int client, int port);
 

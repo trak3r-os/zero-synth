@@ -87,6 +87,36 @@ The live service was stopped for the repeated runs (it also runs `chorus_poly` a
 - So **128 is not safe for every engine**; sine and plaits passed, chorus_poly did not. Only these three engines were
   tried and only with a chord of 8 notes at once.
 
+### Service pointed at the UAC2 gadget (2026-12-09 ~18:35-18:50, real hardware)
+
+`ZERO_PCM` in `/etc/zero-os/zero-os.env` is `hw:CARD=UAC2Gadget,DEV=0` (backup `zero-os.env.bak.<epoch>`), the board is in
+the composite gadget mode (`uac2-bench.sh up`, dead-man re-armed to 4 h: it returns to `g_ether` and the PCM then
+disappears), `ZERO_BLOCK=128`, engine `chorus_poly`.
+
+Problem found first (old daemon): with no host capturing, the daemon stopped at once (`frames=512`), systemd restarted it
+and after 5 restarts in 30 s the unit went to `failed (start-limit-hit)` (reproduced twice); and nothing connected the
+gadget's `f_midi` sequencer port to the daemon (a manual `aconnect` worked but was lost at every restart).
+
+Fix, in the daemon (audioface profile, `src/app/daemon_main.cpp`, `AlsaMidiBackend::connectGadgetMidi`):
+- When the PCM cannot be opened or stops (host not streaming), the daemon no longer exits: it reopens with backoff
+  (1 s doubling up to 10 s; the backoff restarts after a session longer than 5 s). Without `--require-alsa` the old
+  limit of 30 failed opens then falls back to the offline render stays.
+- The control thread connects the `f_midi` client both ways at session start and re-checks every 2 s (idempotent).
+
+Tests: **real hardware only**; this code is behind `ZERO_HAS_ALSA` and the host build does not compile it (host suite
+still passes; the ALSA files were only syntax-checked on the host with `-Wall -Wextra` against the Pi's headers). No unit
+test covers the loop.
+- No host capturing: service stayed `active/running`, same PID, `NRestarts=0`, retry messages with 1, 2, 4, 8, 10 s backoff.
+- Host captures and sends 4 notes over USB MIDI (host probe, `--warmup 25`): the service started streaming by itself and
+  the host recorded audio, peak 0.117, with **no manual `aconnect`**. Repeated once after the first session ended
+  (capture closed, daemon waited, capture reopened): peak 0.120, same PID, `NRestarts=0`.
+- The temporary `uac2-wait.conf` workaround drop-in was removed; the unit is back to its default restart settings.
+- Not tested: a real desktop host that opens the capture by itself, the panel across many cycles, long soak, SCHED_FIFO in
+  the second and later sessions (the audio thread is created per session; it was seen as `FF` only in the first).
+- Observation: daemon `printf` output reaches the journal only when the stdio buffer flushes (several lines arrive late,
+  e.g. at the end of a session); not changed.
+- Still true: the service plays on this gadget only while the board stays in the composite mode (runtime, not persistent).
+
 ### Service on the board set to 128 frames (2026-12-09 ~18:19)
 
 Done on the Pi only: `/opt/zero-os/bin/zero-os-daemon` replaced by the build with `--block` and `worst_block_ms`

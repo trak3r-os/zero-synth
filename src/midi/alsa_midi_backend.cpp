@@ -8,6 +8,7 @@
 #include <alsa/asoundlib.h>
 
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace zero {
@@ -58,6 +59,28 @@ bool AlsaMidiBackend::connectTo(int client, int port) {
     if (!seq_ || port_ < 0) return false;
     int err = snd_seq_connect_to(seq_, port_, client, port);
     return err >= 0 || err == -EBUSY;
+}
+
+bool AlsaMidiBackend::connectGadgetMidi() {
+    if (!seq_ || port_ < 0) return false;
+    snd_seq_client_info_t* ci = nullptr;
+    snd_seq_client_info_alloca(&ci);
+    snd_seq_client_info_set_client(ci, -1);
+    while (snd_seq_query_next_client(seq_, ci) >= 0) {
+        const char* name = snd_seq_client_info_get_name(ci);
+        if (!name || std::strncmp(name, "f_midi", 6) != 0) continue;
+        const int client = snd_seq_client_info_get_client(ci);
+        snd_seq_port_info_t* pi = nullptr;
+        snd_seq_port_info_alloca(&pi);
+        snd_seq_port_info_set_client(pi, client);
+        snd_seq_port_info_set_port(pi, -1);
+        if (snd_seq_query_next_port(seq_, pi) < 0) return false;
+        const int port = snd_seq_port_info_get_port(pi);
+        const bool fromHost = connectFrom(client, port);
+        connectTo(client, port); // best effort: replies/SysEx towards the host
+        return fromHost;
+    }
+    return false;
 }
 
 void AlsaMidiBackend::disconnectFrom(int client, int port) {

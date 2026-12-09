@@ -8,6 +8,12 @@ The synth gadget exposes two interfaces.
 - **USB Audio Class 2 stereo** (`f_uac2`) at 44.1 kHz — synth output to
   the Audioface or computer
 
+In the audioface profile the daemon connects the gadget's `f_midi` sequencer client to
+its own MIDI port by itself (both directions, re-checked every 2 s), and it keeps
+retrying to open the UAC2 PCM (backoff 1 s up to 10 s) while the host is not
+streaming, instead of exiting. Bench-tested on a Linux host only
+([DEVELOPMENT_STATUS](DEVELOPMENT_STATUS.md)).
+
 ## Setup
 
 Configure `dwc2` in peripheral mode and boot before running

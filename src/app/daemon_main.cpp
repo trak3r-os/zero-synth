@@ -258,6 +258,8 @@ int main(int argc, char** argv) {
     // worker and the control poll loop until the device fails or a stop is
     // requested. Returns true if the exit was caused by a DEVICE error
     // (standalone: recoverable, retry with backoff).
+    // Set by runSession once the PCM is open and the audio thread is about to run.
+    bool sessionStreamed = false;
     auto runSession = [&](const std::string& pcmName,
                           const std::optional<usb::TrackerMidiInfo>& trackerMidi) -> bool {
         if (!midi.open()) return true;
@@ -282,6 +284,7 @@ int main(int argc, char** argv) {
         }
         std::printf("[zero-os] ALSA MIDI + audio running on '%s' (44.1 kHz, %u frames requested, %u negotiated)\n",
                     pcmName.c_str(), block, audio.periodFrames());
+        sessionStreamed = true;
         // Bounded queue between the MIDI polling thread and the audio worker.
         // The audio thread owns the live engine and applies events at block
         // boundaries via the backend's block hook. The drain buffer is
@@ -361,7 +364,20 @@ int main(int argc, char** argv) {
             running = false;
         });
         std::vector<MidiEvent> events;
+        // Audioface profile: the host's USB MIDI arrives on the gadget's `f_midi` sequencer
+        // client; wire it to our port (and ours back to it). Re-checked every 2 s so a gadget
+        // that binds after the daemon, or is re-created, gets connected without a restart.
+        const bool wireGadgetMidi = !trackerMidi;
+        bool gadgetMidiLogged = false;
+        auto nextGadgetCheck = std::chrono::steady_clock::now();
         while (running && !g_stopFlag) {
+            if (wireGadgetMidi && std::chrono::steady_clock::now() >= nextGadgetCheck) {
+                nextGadgetCheck += std::chrono::seconds(2);
+                const bool connected = midi.connectGadgetMidi();
+                if (connected && !gadgetMidiLogged)
+                    std::printf("[zero-os] MIDI: USB gadget port f_midi <-> ZERO-OS connected\n");
+                gadgetMidiLogged = connected;
+            }
             midi.poll(events);
             for (auto& ev : events) {
                 if (ev.type == MidiEventType::SysEx && !ev.sysex.empty()) {
@@ -499,23 +515,47 @@ int main(int argc, char** argv) {
     // (e.g. gadget not enumerated yet) — retry with backoff before falling
     // back to the offline smoke render.
     if (pcmDevice.empty()) pcmDevice = "default";
-    bool opened = false;
-    for (int attempt = 0; attempt < 30 && !offline && !g_stopFlag; ++attempt) {
-        if (midi.open() && audio.openDevice(engine.get(), pcmDevice, sampleRate, block)) {
-            opened = true;
-            break;
+    // The PCM can be unavailable (gadget not enumerated yet) or stop streaming (the USB host
+    // is not capturing: a UAC2 gadget only accepts audio while the host streams). Neither ends
+    // the daemon: reopen with backoff (1 s up to 10 s), so the panel and the MIDI wiring stay
+    // up and playing resumes as soon as the host streams. Without --require-alsa the old
+    // behaviour stays: after 30 failed opens fall back to the offline smoke render.
+    bool everStreamed = false;
+    if (!offline) {
+        usb::ReconnectController::Config rc;
+        rc.minDelay = std::chrono::milliseconds(1000);
+        rc.maxDelay = std::chrono::milliseconds(10000);
+        usb::ReconnectController reconn(rc);
+        unsigned openFailures = 0;
+        while (!g_stopFlag) {
+            sessionStreamed = false;
+            const auto began = usb::ReconnectController::Clock::now();
+            reconn.beginAttempt(began);
+            (void)runSession(pcmDevice, std::nullopt);
+            if (g_stopFlag) break;
+            const auto now = usb::ReconnectController::Clock::now();
+            everStreamed = everStreamed || sessionStreamed;
+            if (!sessionStreamed) {
+                ++openFailures;
+                if (!requireAlsa && openFailures >= 30) break;
+            } else if (now - began > std::chrono::seconds(5)) {
+                reconn.onConnected(now); // a healthy session: restart the backoff from 1 s
+                openFailures = 0;
+            }
+            reconn.takeAllNotesOff();
+            const auto d = reconn.onFailure(now);
+            std::fprintf(stderr,
+                         "[zero-os] %s on '%s' (attempt %llu); retrying in %lld ms\n",
+                         sessionStreamed ? "audio stopped (device error or host not streaming)"
+                                         : "audio/MIDI open failed",
+                         pcmDevice.c_str(), (unsigned long long)reconn.attempts(),
+                         (long long)d.count());
+            interruptibleSleep(d);
         }
-        audio.close();
-        midi.close();
-        std::fprintf(stderr, "[zero-os] audio/MIDI open failed (pcm '%s'), retrying (%d/30)...\n",
-                     pcmDevice.c_str(), attempt + 1);
-        interruptibleSleep(std::chrono::seconds(2));
-    }
-    if (opened) {
-        bool deviceError = runSession(pcmDevice, std::nullopt);
-        (void)deviceError;
-        if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }
-        return 0;
+        if (everStreamed || g_stopFlag) {
+            if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }
+            return 0;
+        }
     }
     if (!offline) std::fprintf(stderr, "[zero-os] ALSA unavailable after retries\n");
 #else
