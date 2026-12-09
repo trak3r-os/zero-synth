@@ -145,6 +145,31 @@ ZERO_TEST(PanelHw, WorkerAppliesInputToModel) {
     ZERO_CHECK(model.screen() == PanelScreen::Home);
 }
 
+ZERO_TEST(PanelHw, WorkerPollsTheTelemetrySourceAndFeedsTheModel) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel model(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    FakeInput input;
+    Ssd1306Display display;
+    PanelWorker w(model, input, display);
+    std::atomic<int> calls{0};
+    w.setTelemetrySource([&](PanelTelemetry& t, std::uint64_t) {
+        ++calls;
+        t = scriptedTelemetry(2);
+        t.renderLoadPercent = 42;
+        return true;
+    });
+    ZERO_CHECK(w.start());
+    for (int i = 0; i < 100 && calls.load() < 3; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    w.setTelemetrySource(nullptr);                            // can be cleared while running
+    const int atClear = calls.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));
+    w.stop();
+    ZERO_CHECK(atClear >= 3);                                 // about 5 Hz
+    ZERO_CHECK(calls.load() <= atClear + 1);                  // cleared: polling stopped
+    ZERO_CHECK(model.telemetry().valid && model.telemetry().renderLoadPercent == 42);
+}
+
 // ---- graphics primitives and the graphical panel view ----
 
 namespace {
@@ -181,6 +206,28 @@ ZERO_TEST(PanelHw, GraphicsPrimitivesClipAndDraw) {
     d.drawTextScaled(0, 0, "A", 2);
     ZERO_CHECK(litPixels(d) == 4 * [] { Ssd1306Display t; t.drawText(0, 0, "A"); return litPixels(t); }());
     ZERO_CHECK(Ssd1306Display::textWidth("ABC") == 17);
+}
+
+ZERO_TEST(PanelHw, HomeDrawsTheCpuReadoutOnlyWithLiveTelemetry) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel panel(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(panel.selectEngine("sine"));
+    // The readout sits right of the preset name: x 80..124, y 30..39 (nothing else draws there).
+    auto litInReadout = [&](unsigned step) {
+        panel.setTelemetry(scriptedTelemetry(step));
+        Ssd1306Display d;
+        drawPanel(panel, d);
+        unsigned n = 0;
+        for (unsigned y = 30; y < 40; ++y)
+            for (unsigned x = 80; x < 125; ++x) n += pixel(d, x, y) ? 1u : 0u;
+        return n;
+    };
+    ZERO_CHECK(litInReadout(0) == 0);              // offline: no number is invented
+    ZERO_CHECK(litInReadout(2) > 20);              // 28 %: text
+    ZERO_CHECK(litInReadout(6) > 20);              // stale: "CPU --" is drawn, not a stale number
+    const unsigned normal = litInReadout(2);
+    const unsigned hot = litInReadout(5);          // 96 %: inverted box, many more pixels lit
+    ZERO_CHECK(hot > normal + 100);
 }
 
 ZERO_TEST(PanelHw, GraphicalViewRendersEveryScreenInsideTheFrame) {

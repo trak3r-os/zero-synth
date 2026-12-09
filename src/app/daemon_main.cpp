@@ -24,6 +24,7 @@
 // --panel runs the local OLED panel (GPIO4/14/17 encoder+key, I2C-1 SSD1306
 // 0x3C) on its own worker thread, off the audio path. Skipped silently on
 // hosts without GPIO/I2C.
+#include "app/telemetry_bridge.h"
 #include "audio/alsa_backend.h"
 #include "audio/offline_backend.h"
 #include "core/app_config.h"
@@ -227,6 +228,17 @@ int main(int argc, char** argv) {
 #ifdef ZERO_HAS_ALSA
     AlsaMidiBackend midi;
     AlsaAudioBackend audio;
+    // Live DSP load / voices / xruns for the OLED, read by the panel thread (never the audio
+    // thread). Set before any session starts; the panel is stopped before `audio` goes away.
+    if (panelWorker) {
+        panelWorker->setTelemetrySource(
+            [bridge = TelemetryBridge{}, &audio, &queue](ui::PanelTelemetry& t, std::uint64_t nowMs) mutable {
+                AudioTelemetrySnapshot snap;
+                if (!audio.readTelemetry(snap)) return false;
+                t = bridge.convert(snap, nowMs, queue.overflowed());
+                return true;
+            });
+    }
     // Engines swapped out by a LINK restore, kept until the panel thread no
     // longer references them (see reapEngines). Control thread only.
     std::vector<std::unique_ptr<SynthEngine>> zombies;

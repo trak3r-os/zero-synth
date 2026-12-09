@@ -4,6 +4,8 @@
 // (no-op, for tests and hosts without audio).
 #pragma once
 
+#include "audio/audio_telemetry.h"
+
 #include <string>
 
 namespace zero {
@@ -34,6 +36,9 @@ public:
     virtual void stop() = 0;
 
     virtual const AudioBackendStats& stats() const = 0;
+    // Latest telemetry published by the audio loop (see audio_telemetry.h). Safe to call from any
+    // thread while the loop runs. False when the backend publishes none.
+    virtual bool readTelemetry(AudioTelemetrySnapshot& out) const { (void)out; return false; }
     virtual std::string name() const = 0;
 };
 

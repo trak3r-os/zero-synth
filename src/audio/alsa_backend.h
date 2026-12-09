@@ -32,6 +32,10 @@ public:
     // True when run() obtained SCHED_FIFO for the audio thread.
     bool realtimeScheduling() const { return realtime_; }
     const AudioBackendStats& stats() const override { return stats_; }
+    bool readTelemetry(AudioTelemetrySnapshot& out) const override {
+        out = telemetry_.read();
+        return true;
+    }
     std::string name() const override { return "alsa"; }
 
     static std::vector<std::string> enumerateDevices();
@@ -60,6 +64,8 @@ private:
     std::vector<short> pcmBuf_;
     volatile bool running_ = false;
     AudioBackendStats stats_;
+    LoadMeter meter_;                  // audio thread only
+    AudioTelemetryChannel telemetry_;  // written by the audio thread, read by the panel
     std::function<void()> blockHook_;
 };
 

@@ -86,7 +86,18 @@ void home(const PanelModel& m, Ssd1306Display& d) {
     const std::string name = m.engine() ? m.engine()->info().name : "-";
     const unsigned scale = Ssd1306Display::textWidth(name, 2) <= kW - 4 ? 2 : 1;
     d.drawTextScaled(2, scale == 2 ? 15 : 19, name, scale, true);
-    d.drawTextScaled(2, 31, clip(m.currentPresetName(), 21), 1, true);
+    // CPU = DSP load of the audio thread (render time / block time), right of the preset name.
+    // Inverted when close to the block budget; "--" when the snapshot is stale.
+    d.drawTextScaled(2, 31, clip(m.currentPresetName(), t.valid ? 12 : 21), 1, true);
+    if (t.valid) {
+        const std::string cpu = t.stale ? std::string("CPU --")
+                                        : "CPU " + std::to_string(t.renderLoadPercent) + "%";
+        const int w = Ssd1306Display::textWidth(cpu);
+        const int x = kW - 4 - w;
+        const bool hot = !t.stale && t.renderLoadPercent >= 90;
+        if (hot) d.fillRect(x - 2, 30, w + 4, 9, true);
+        d.drawTextScaled(x, 31, cpu, 1, !hot);
+    }
 
     d.drawTextScaled(2, 40, "VOICES", 1, true);
     const unsigned active = t.valid ? t.voicesActive : (m.engine() ? m.engine()->activeVoiceCount() : 0);

@@ -1,5 +1,52 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-09 (evening) — CPU readout on the Home screen (audio-thread DSP load)
+
+Uncommitted work in the tree; nothing installed in `/opt/zero-os`, the live `zero-os.service` still runs the old binary.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `LoadMeter` / `AudioTelemetryChannel` / `TelemetryBridge` / `PanelWorker` poll (200 ms) | **host-tested** | 7 `AudioTelemetry.*` tests, `Panel.HomeShowsTheCpuLoadFromTelemetry`, 2 `PanelHw.*` tests; host suite 282/282 |
+| Same code compiled and tested natively on the Pi Zero | **hardware (build + unit tests)** | daemon built in 7 min 44 s, tests in 5 min 23 s, 0 errors; `./tests/zero_tests` -> `267 passed, 0 failed, 0 skipped`; the telemetry tests above all PASS on ARMv6 |
+| Real `AlsaAudioBackend` publishing load on the Pi | **not tested** | only the offline backend is covered by a test; the ALSA path compiles but was not run with the readout |
+| `CPU nn%` drawn on the real SSD1306 | **not tested** | simulator render and framebuffer tests only; needs install + service restart |
+
+What the number is: render time per 256-frame period divided by the period length, averaged over ~250 ms windows.
+It is the audio thread's DSP load, **not** whole-system CPU. It shows `CPU --` when the snapshot is older than 1 s.
+
+Pending physical test: install the new daemon, restart `zero-os.service`, play a chord on a heavy engine and
+confirm the Home screen shows a plausible, changing percentage; compare it with `zero-latency-probe`/daemon logs.
+
+## 2026-12-09 (later) — Pi Zero: native daemon build, MIDI-to-sound latency and xruns measured
+
+All **real hardware** (Pi Zero, `no3z@10.12.194.1`), run this session. Source: commit `227f084`, copied to
+`~/zero-os-deploy/src-usb`, built in `build-usb` with the Pi's g++ 14.2 from the generated `Makefile.ui4`
+(`-march=armv6zk -mtune=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard`, ALSA headers from the extracted `.deb`).
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Native build of `zero-os-daemon` + `zero_tests` (ALSA on) | **hardware, works** | `readelf -A`: `Tag_CPU_arch: v6KZ`, `Tag_FP_arch: VFPv2`, no Advanced SIMD tag. Daemon about 33 min (00:25 to 00:58 Pi time, single core, `nice`), 3rd-party libs reused from `build-test`. **Trap hit:** sources copied from the host kept host mtimes (2 days ahead of the Pi clock), so `make` saw every object as stale and recompiled everything on each run; fixed by re-dating `src-usb` to the past. Nothing was installed or restarted: the live service still runs the old binary. |
+| Unit tests on the Pi | **hardware, 257/257** | `./tests/zero_tests` -> `257 passed, 0 failed` in 54 s, including `Panel.UsbModeNeedsConfirmationAndCancelKeepsTheOldMode` and `PanelHw.SettingsFileRoundTripsAndSanitizes`. 15 fewer than the host's 272: the Pi's Makefile source list predates `EngineStress`. |
+| `SCHED_FIFO` for the audio thread | **hardware, works as root** | `ps -L`: audio thread `FF` rtprio 20 when the daemon runs as root; `TS` (normal) as `no3z` (`RLIMIT_RTPRIO` 0, falls back silently). First time this path was exercised on the board. Not yet checked under the installed unit (`User=zero-os`, `LimitRTPRIO=20`). |
+| MIDI -> sound latency | **hardware, measured, NOT explained** | `scripts/latency-bench.sh` + `zero-latency-probe`: a second daemon on Loopback subdevice 3 (256-frame blocks at 44.1 kHz, device buffer 4 periods), engine `sine`, ALSA sequencer note-on to first sample above -54 dBFS on the Loopback capture side, 40 notes per run, capture period 64 frames (1.45 ms). See below. |
+| Daemon xruns, 8 held notes for 20 s | **hardware, measured** | `sine` (8 voices): **0 and 0** with `SCHED_FIFO`, **33 and 46** without. `plaits` (6 voices, 8 notes): 0 with and 0 without (one run each). Latency-only runs (no held chord): 0 xruns in all 5. |
+
+Latency, median per run (min / max in brackets), `sine`:
+
+| Scheduling | Runs |
+| --- | --- |
+| `SCHED_FIFO` 20 | 40.7 (39.2-41.9), 19.3 (19.0-19.6), 40.7 (39.7-41.7), 40.8 (39.8-41.7), 19.6 (18.5-19.9) |
+| normal | 18.8 (18.3-39.5, p95 39.4), 19.1 (18.3-38.9, p95 38.9), 39.2 (18.7-41.1), 39.4 (19.2-40.9) |
+
+What this shows and does not: each run sits at about **19-20 ms or about 40-41 ms**, a gap of roughly 21 ms (about 4
+periods of 256 frames). Real-time scheduling does **not** decide which: both values appear with and without it, and
+non-real-time runs sometimes switch between the two inside one run. The cause is **not established**. A plausible
+reading is how full the 4-period device buffer happens to be (a full buffer behind a blocking writer versus a
+nearly dry one), but nothing in this session measured the buffer fill. An earlier claim in this session that
+real-time scheduling doubles the latency was an artefact of two runs and is withdrawn. Limits: Loopback only (no
+USB/UAC2, no DAC), one board, one engine (`sine`), probe is an ordinary process (its own capture xruns, 0-4, are
+not the daemon's), `plaits` latency not measured, installed-unit scheduling not checked.
+
 ## 2026-12-09 — UAC2 audio captured on real hardware; USB mode switch (panel setting)
 
 Test types are kept apart: **hardware** = run on the Pi Zero (`no3z@10.12.194.1`, kernel 6.18.65+rpt-rpi-v6) with

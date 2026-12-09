@@ -27,4 +27,9 @@ if(ZERO_HAS_ALSA)
   add_executable(zero-link-probe link_probe.cpp)
   target_link_libraries(zero-link-probe PRIVATE zero_core)
   target_include_directories(zero-link-probe PRIVATE ${CMAKE_SOURCE_DIR}/tracker/zero-link)
+
+  # MIDI -> sound latency / capture xruns at the ALSA Loopback end of a running daemon
+  # (scripts/latency-bench.sh drives it). ALSA only.
+  add_executable(zero-latency-probe latency_probe.cpp)
+  target_link_libraries(zero-latency-probe PRIVATE zero_core)
 endif()

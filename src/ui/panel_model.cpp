@@ -547,7 +547,17 @@ std::vector<std::string> PanelModel::renderLines() const {
         } else {
             put(3, "voices " + std::to_string(engine_ ? engine_->activeVoiceCount() : 0));
         }
-        put(4, midiActivity_ ? "MIDI *" : "MIDI -");
+        {
+            std::string left = midiActivity_ ? "MIDI *" : "MIDI -";
+            if (telemetry_.valid) { // DSP load of the audio thread; "--" when the snapshot is stale
+                const std::string cpu = telemetry_.stale
+                                            ? std::string("CPU --")
+                                            : "CPU " + std::to_string(telemetry_.renderLoadPercent) + "%";
+                while (left.size() + cpu.size() < 16) left += ' ';
+                left += cpu;
+            }
+            put(4, left);
+        }
         put(5, audioStatusText(telemetry_)); // AUDIO OK / WAIT HOST / OFFLINE / XRUN
         put(6, std::string("> ") + homeItemName(menuCursor_));
         put(7, "turn=move push=ok");

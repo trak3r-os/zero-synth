@@ -14,8 +14,9 @@ One rotary encoder with a push key and a 128×64 OLED.
 | **Push** | Select / enter / confirm. |
 | **Hold** (600 ms) | Back; while editing: cancel and restore the old value. |
 
-**Home** shows the engine, preset, voices, output meter, MIDI lamp and the
-audio status chip. The selector along the bottom (`< ENGINE >`) lists
+**Home** shows the engine, preset, voices, output meter, MIDI lamp, the
+audio status chip and `CPU nn%` (audio-thread DSP load, not whole-system CPU;
+`--` when no fresh reading). The selector along the bottom (`< ENGINE >`) lists
 `ENGINE`, `PRESET`, `MACROS`, `PERF` and `SETTINGS`: turn to highlight, push to enter.
 
 - **Engine** — all registered engines; push to switch.

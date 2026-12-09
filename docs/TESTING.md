@@ -37,6 +37,9 @@ cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build-san -j && build-san/tests/zero_tests
 ```
 
+`zero-latency-probe` + `scripts/latency-bench.sh rt|nonrt ENGINE` measure MIDI-to-sound latency and daemon
+xruns on the board through a second daemon on an ALSA Loopback subdevice (not part of `ctest`).
+
 `zero-engine-check [--presets presets] [--out DIR] [--engine ID]` renders a
 fixed 5 s phrase (arpeggio, chord, low note, all released by 4.8 s, 10 s total)
 through every engine and preset, writes one WAV each and prints peak / RMS / DC /

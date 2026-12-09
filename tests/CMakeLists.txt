@@ -21,6 +21,7 @@ add_executable(zero_tests
   test_tracker_discovery.cpp
   test_reconnect.cpp
   test_app_config.cpp
+  test_audio_telemetry.cpp
 )
 target_link_libraries(zero_tests PRIVATE zero_core)
 target_include_directories(zero_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/tracker/zero-link)
@@ -33,6 +34,7 @@ target_compile_definitions(zero_tests PRIVATE ZERO_FIXTURES_DIR="${CMAKE_CURRENT
 
 # One ctest entry per suite (filter-based), plus one full run.
 add_test(NAME zero_tests_all COMMAND zero_tests)
+add_test(NAME suite_audio_telemetry COMMAND zero_tests --filter AudioTelemetry)
 add_test(NAME suite_midi COMMAND zero_tests --filter MidiParser)
 add_test(NAME suite_midiqueue COMMAND zero_tests --filter MidiQueue)
 add_test(NAME suite_parameters COMMAND zero_tests --filter Parameters)

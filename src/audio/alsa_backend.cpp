@@ -138,6 +138,8 @@ bool AlsaAudioBackend::openDevice(SynthEngine* engine, const std::string& device
     right_.assign(bufferFrames_, 0.0f);
     pcmBuf_.assign(static_cast<std::size_t>(bufferFrames_) * 2, 0);
     stats_ = AudioBackendStats{};
+    meter_.configure(sampleRate_, bufferFrames_);
+    telemetry_.reset();
     return true;
 }
 
@@ -186,8 +188,10 @@ void AlsaAudioBackend::run() {
         double budget = bufferFrames_ / sampleRate_;
         stats_.cpuLoadPercent = budget > 0.0 ? (secs / budget) * 100.0 : 0.0;
 
+        float blockPeak = 0.0f;
         for (unsigned int i = 0; i < bufferFrames_; ++i) {
             float l = left_[i], r = right_[i];
+            blockPeak = std::max(blockPeak, std::max(std::fabs(l), std::fabs(r)));
             stats_.peakLevel = std::max(stats_.peakLevel, std::max(std::fabs(l), std::fabs(r)));
             if (l > 1.0f) { l = 1.0f; ++stats_.clipCount; } else if (l < -1.0f) { l = -1.0f; ++stats_.clipCount; }
             if (r > 1.0f) { r = 1.0f; ++stats_.clipCount; } else if (r < -1.0f) { r = -1.0f; ++stats_.clipCount; }
@@ -195,6 +199,14 @@ void AlsaAudioBackend::run() {
             if (std::isnan(r) || std::isinf(r)) r = 0.0f;
             pcmBuf_[2 * i] = static_cast<short>(l * 32767.0f);
             pcmBuf_[2 * i + 1] = static_cast<short>(r * 32767.0f);
+        }
+
+        // Rolling load + panel telemetry: a few atomic stores every ~250 ms, no allocation.
+        if (meter_.addBlock(secs, blockPeak)) {
+            telemetry_.publish(makeTelemetrySnapshot(
+                meter_, engine_->activeVoiceCount(), engine_->info().maxVoices,
+                stats_.clipCount, static_cast<std::uint32_t>(stats_.xruns),
+                static_cast<std::uint32_t>(sampleRate_), bufferFrames_));
         }
 
         // Stream ran completely dry since the last write: the device played

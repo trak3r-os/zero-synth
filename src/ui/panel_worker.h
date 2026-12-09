@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -32,6 +33,12 @@ public:
     void setSettingsPath(const std::string& path);
     // Test hook: replaces the monotonic millisecond clock.
     void setClock(std::function<std::uint64_t()> clock) { clock_ = std::move(clock); }
+
+    // Live telemetry for the Home/Performance screens. The worker polls `source` from its own
+    // thread about 5 times a second (never the audio thread) and hands the result to the model;
+    // the source returns false when it has nothing new. Safe to set while the worker runs.
+    using TelemetrySource = std::function<bool(PanelTelemetry&, std::uint64_t nowMs)>;
+    void setTelemetrySource(TelemetrySource source);
 
     // Returns false when no input source is live (headless host).
     bool start();
@@ -52,6 +59,9 @@ private:
     bool dirty_ = true;
     std::string settingsPath_;
     std::function<std::uint64_t()> clock_;
+    std::mutex telemetryMutex_;
+    TelemetrySource telemetrySource_;
+    std::uint64_t nextTelemetryMs_ = 0;
     IdleTimer idle_;
     ScreenState applied_ = ScreenState::Awake;
 };

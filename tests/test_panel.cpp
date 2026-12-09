@@ -428,6 +428,26 @@ ZERO_TEST(Panel, UsbModeNeedsConfirmationAndCancelKeepsTheOldMode) {
     for (const auto& l : p.renderLines()) ZERO_CHECK(l.size() <= 16);
 }
 
+ZERO_TEST(Panel, HomeShowsTheCpuLoadFromTelemetry) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.setTelemetry(scriptedTelemetry(0));                     // offline: nothing measured
+    ZERO_CHECK(p.renderLines()[4].find("CPU") == std::string::npos);
+    p.setTelemetry(scriptedTelemetry(2));                     // sustained chord: 28 %
+    auto lines = p.renderLines();
+    ZERO_CHECK(lines[4].find("MIDI") == 0);
+    ZERO_CHECK(lines[4].find("CPU 28%") != std::string::npos);
+    ZERO_CHECK(lines[4].size() == 16);                        // right-aligned, fits the 16 columns
+    p.setTelemetry(scriptedTelemetry(5));                     // 96 %
+    ZERO_CHECK(p.renderLines()[4].find("CPU 96%") != std::string::npos);
+    p.setTelemetry(scriptedTelemetry(6));                     // stale snapshot: never show an old number as live
+    ZERO_CHECK(p.renderLines()[4].find("CPU --") != std::string::npos);
+    PanelTelemetry t = scriptedTelemetry(2);
+    t.renderLoadPercent = 999;                                // still fits
+    p.setTelemetry(t);
+    ZERO_CHECK(p.renderLines()[4].size() == 16);
+}
+
 ZERO_TEST(Panel, ReverseEncoderSettingSwapsRotationOnly) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);

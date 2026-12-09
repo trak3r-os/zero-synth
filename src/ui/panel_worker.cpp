@@ -68,6 +68,11 @@ void PanelWorker::applyDisplay(ScreenState state) {
     applied_ = state;
 }
 
+void PanelWorker::setTelemetrySource(TelemetrySource source) {
+    std::lock_guard<std::mutex> lock(telemetryMutex_);
+    telemetrySource_ = std::move(source);
+}
+
 void PanelWorker::run() {
     std::uint32_t lastTelemetryGen = 0xFFFFFFFFu;
     std::uint32_t lastSettingsRev = 0; // forces the first apply
@@ -98,6 +103,17 @@ void PanelWorker::run() {
         if (display_.commandErrors() != lastCmdErrors) { // I2C command writes failing
             lastCmdErrors = display_.commandErrors();
             std::fprintf(stderr, "[zero-os] panel: %u OLED command write(s) failed\n", lastCmdErrors);
+        }
+        // Poll the live telemetry (about 5 Hz); the model only changes generation when it differs.
+        if (now >= nextTelemetryMs_) {
+            nextTelemetryMs_ = now + 200;
+            PanelTelemetry fresh;
+            bool have = false;
+            {
+                std::lock_guard<std::mutex> lock(telemetryMutex_);
+                if (telemetrySource_) have = telemetrySource_(fresh, now);
+            }
+            if (have) model_.setTelemetry(fresh);
         }
         // New telemetry invalidates the performance rows even without input.
         bool telemetryNew = model_.telemetryGeneration() != lastTelemetryGen;

@@ -15,6 +15,8 @@ bool OfflineAudioBackend::open(SynthEngine* engine, double sampleRate, unsigned 
     left_.assign(bufferFrames_, 0.0f);
     right_.assign(bufferFrames_, 0.0f);
     stats_ = AudioBackendStats{};
+    meter_.configure(sampleRate_, bufferFrames_);
+    telemetry_.reset();
     return engine_ != nullptr;
 }
 
@@ -36,13 +38,22 @@ void OfflineAudioBackend::renderFrames(unsigned long frames) {
         if (secs > stats_.maxBlockSeconds) stats_.maxBlockSeconds = secs;
 
         // Safety limiter + clip counter (also exercised offline).
+        float blockPeak = 0.0f;
         for (unsigned int i = 0; i < block; ++i) {
             for (float* p : {&left_[i], &right_[i]}) {
+                blockPeak = std::max(blockPeak, std::fabs(*p));
                 stats_.peakLevel = std::max(stats_.peakLevel, std::fabs(*p));
                 if (*p > 1.0f) { *p = 1.0f; ++stats_.clipCount; }
                 else if (*p < -1.0f) { *p = -1.0f; ++stats_.clipCount; }
                 if (std::isnan(*p) || std::isinf(*p)) { *p = 0.0f; ++stats_.clipCount; }
             }
+        }
+
+        if (meter_.addBlock(secs, blockPeak)) {
+            telemetry_.publish(makeTelemetrySnapshot(
+                meter_, engine_->activeVoiceCount(), engine_->info().maxVoices, stats_.clipCount,
+                static_cast<std::uint32_t>(stats_.xruns), static_cast<std::uint32_t>(sampleRate_),
+                bufferFrames_));
         }
 
         stats_.framesRendered += block;

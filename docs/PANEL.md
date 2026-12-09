@@ -11,10 +11,15 @@ The next navigation and telemetry pass is specified in the
 ## Screens and actions
 
 - **Home**: a dashboard (engine, preset, voices used/available, output meter,
-  MIDI lamp, audio status chip) with a **menu selector** along the bottom.
+  MIDI lamp, audio status chip, `CPU nn%`) with a **menu selector** along the bottom.
   Rotate to highlight `ENGINE`, `PRESET`, `MACROS`, `PERF` or `SETTINGS`
   (wraps around, position dots show where you are); push to enter. The
   highlighted entry is remembered when you come back.
+  `CPU nn%` is the **audio-thread DSP load** (render time per period, ~250 ms
+  window; inverted box at >= 90 %). It is not whole-system CPU. It shows
+  `CPU --` when the telemetry snapshot is stale (> 1 s). Source:
+  `AudioTelemetryChannel` -> `TelemetryBridge` -> `PanelWorker` (200 ms poll).
+  Status: host tests and simulator render only; not yet seen on the real OLED.
 - **Engine**: list of registered engines (sine, westcoast, fm, digital).
   Select switches engine at once; descriptors + macro list are republished
   together so stale edits cannot hit reused IDs.

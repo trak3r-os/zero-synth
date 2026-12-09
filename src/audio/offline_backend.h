@@ -36,12 +36,18 @@ public:
     void renderFrames(unsigned long frames);
 
     const AudioBackendStats& stats() const override { return stats_; }
+    bool readTelemetry(AudioTelemetrySnapshot& out) const override {
+        out = telemetry_.read();
+        return true;
+    }
     std::string name() const override { return "offline"; }
 
 private:
     SynthEngine* engine_ = nullptr;
     double sampleRate_ = 48000.0;
     unsigned int bufferFrames_ = 256;
+    LoadMeter meter_;
+    AudioTelemetryChannel telemetry_;
     std::vector<float> left_, right_;
     AudioBackendStats stats_;
 };
