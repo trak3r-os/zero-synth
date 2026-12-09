@@ -2,14 +2,20 @@
 
 ## 2026-12-09 (evening) — CPU readout on the Home screen (audio-thread DSP load)
 
-Uncommitted work in the tree; nothing installed in `/opt/zero-os`, the live `zero-os.service` still runs the old binary.
+Committed as `cd1df83`. Installed on the Pi on 2026-12-09 16:22 (only `/opt/zero-os/bin/zero-os-daemon` replaced;
+previous binary kept as `zero-os-daemon.prev5`; `zero-os.service` restarted, active, `NRestarts=0`). The other
+install steps (systemd USB-mode units, scripts in `libexec`) were NOT run, so the panel USB MODE setting still has no
+root-side applier on this board.
+
+Hardware observation after the restart (`ps -L`): the audio thread runs as `FF` (SCHED_FIFO) priority 20 under the real
+unit (`User=zero-os`, `LimitRTPRIO=20`).
 
 | Item | Status | Evidence |
 | --- | --- | --- |
 | `LoadMeter` / `AudioTelemetryChannel` / `TelemetryBridge` / `PanelWorker` poll (200 ms) | **host-tested** | 7 `AudioTelemetry.*` tests, `Panel.HomeShowsTheCpuLoadFromTelemetry`, 2 `PanelHw.*` tests; host suite 282/282 |
 | Same code compiled and tested natively on the Pi Zero | **hardware (build + unit tests)** | daemon built in 7 min 44 s, tests in 5 min 23 s, 0 errors; `./tests/zero_tests` -> `267 passed, 0 failed, 0 skipped`; the telemetry tests above all PASS on ARMv6 |
 | Real `AlsaAudioBackend` publishing load on the Pi | **not tested** | only the offline backend is covered by a test; the ALSA path compiles but was not run with the readout |
-| `CPU nn%` drawn on the real SSD1306 | **not tested** | simulator render and framebuffer tests only; needs install + service restart |
+| `CPU nn%` drawn on the real SSD1306 | **installed, not yet confirmed** | daemon runs; nobody has looked at the OLED yet |
 
 What the number is: render time per 256-frame period divided by the period length, averaged over ~250 ms windows.
 It is the audio thread's DSP load, **not** whole-system CPU. It shows `CPU --` when the snapshot is older than 1 s.
