@@ -24,8 +24,8 @@ What this shows, and what it does not:
   wrote only 42 % and 13 % of the frames a real-time device would take, with no xruns reported (the device itself
   was slow, so the writer simply blocked). Therefore the 128 and 64 latency numbers say nothing about real latency
   and **latency at small blocks is NOT measured**. The cause of the slow Loopback clock was not investigated.
-- The Loopback result also casts doubt on whether the 19/40 ms pattern is a property of the daemon at all; that is a
-  hypothesis, not a finding. Settling it needs a real clock: the USB audio gadget (UAC2) with the host capturing.
+- The Loopback result casts doubt on whether the 19/40 ms pattern is a property of the daemon at all; see the USB
+  section below for the real-clock measurement.
 - Chord load (8 notes, 10 s, via Loopback): plaits 0 xruns at 256/128/64; chorus_poly 0 xruns at 128/64 and capture-side
   xruns=109 at 256 once. These runs are also Loopback-paced, so at 128/64 they ran slower than real time: not a
   valid margin test.
@@ -34,9 +34,39 @@ What this shows, and what it does not:
   DSP cost does not grow with smaller blocks, but chorus_poly already uses about 80 % of the core on average
   in this phrase, and the worst-case block at a 64-frame budget (1.45 ms) was not measured.
 
-Pending physical test: switch the board to USB audio mode (`scripts/usb-mode.sh audio`, drops the Ethernet link; needs
-the dead-man timer), run the daemon on the UAC2 gadget PCM with `--block 128`, capture on the host and read the
-daemon's xruns and late blocks, then compare with 256.
+### Same test over the real USB audio path (UAC2 gadget), host-side clock
+
+**Real hardware**, 2026-12-09 ~17:05-17:20. Board switched with `scripts/uac2-bench.sh up --revert-after 30` (composite
+ECM + UAC2 + MIDI; Ethernet/SSH stayed up; runtime only, auto-reverts to `g_ether`). Test daemon (`build-usb`, `--no-link`,
+root, SCHED_FIFO 20 confirmed with `ps -L`) on `hw:CARD=UAC2Gadget,DEV=0`, engine `sine`. The host (Linux x86_64) runs
+the probe: it sends the MIDI note-on to the board's USB MIDI port and records the board's USB audio capture, so
+**one host clock** times the whole path (USB MIDI -> `f_midi` -> daemon -> audio block -> UAC2 -> USB -> host capture).
+Probe period 64 frames (1.45 ms granularity), 40 notes per run:
+
+| Block | Median per run (ms) | Min - max (ms) | Runs |
+| --- | --- | --- | --- |
+| 256 | 29.8, 31.2 | 26.2 - 33.9 | 2 |
+| 128 | 17.2, 16.7 | 14.6 - 19.7 | 2 |
+| 64 | 9.9 | 8.8 - 11.0 | 1 |
+
+- Latency scales with the block size as expected (about 256 -> 30 ms, 128 -> 17 ms, 64 -> 10 ms). The 19 ms / 40 ms
+  bimodal pattern seen on Loopback did **not** appear in these 5 runs, which supports (does not prove) that it was a
+  Loopback artifact; the Loopback numbers above should not be used as latency figures.
+- 0 missed notes, 0 capture xruns in every run.
+- Load over this path, 8-note chord for 20 s (plus about 14 s warm-up): `chorus_poly` at 128 and 64, `plaits` at 64 ->
+  daemon `xruns=1`, `clips=0`. The same `xruns=1` appears with no load at all (idle `sine` runs), so it is most
+  likely the stream teardown when the host closes the capture; that attribution was not isolated. Sound was present
+  (daemon peak 0.100 / 0.103 / 0.375). Not tested: heavier voice counts than 8 notes, other engines, long soak.
+  The daemon's `late blocks` and per-window load were not read out (only the exit counters).
+- Observation: if the daemon opens the UAC2 gadget PCM while the host is not capturing, it stops almost at once
+  (`audio stopped: frames=256..512`). Here the probe's capture was always started first. How the installed service
+  behaves in that situation (it has `Restart=always`) was not tested.
+- 128 and 64 were run with a build from `build-usb` that is NOT installed in `/opt/zero-os`; the live service still
+  uses the previous binary and 256 frames.
+
+Reproduce: `tools/latency_probe.cpp` on the host (needs ALSA headers; here borrowed from the Pi toolchain and linked
+against the runtime `libasound.so.2`): `probe --dest <host MIDI client:port of the board> --cap hw:CARD=Synth,DEV=0
+--mode latency --count 40 --warmup 12`, started before the daemon so the gadget is streaming.
 
 ## 2026-12-09 (evening) — CPU readout on the Home screen (audio-thread DSP load)
 

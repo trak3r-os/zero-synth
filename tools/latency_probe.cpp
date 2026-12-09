@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     std::string capDev = "hw:CARD=Loopback,DEV=1,SUBDEV=3", mode = "latency";
     int count = 40, notes = 8;
     snd_pcm_uframes_t period = 64;
-    double thresh = 0.002, seconds = 20.0;
+    double thresh = 0.002, seconds = 20.0, warmup = 1.0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
         else if (a == "--thresh") thresh = std::atof(next().c_str());
         else if (a == "--mode") mode = next();
         else if (a == "--seconds") seconds = std::atof(next().c_str());
+        else if (a == "--warmup") warmup = std::atof(next().c_str());
         else if (a == "--notes") notes = std::atoi(next().c_str());
     }
     if (dstClient == 0) {
@@ -67,7 +68,9 @@ int main(int argc, char** argv) {
 
     if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, 0) < 0) { std::fprintf(stderr, "seq open failed\n"); return 1; }
     snd_seq_set_client_name(seq, "latency-probe");
-    myPort = snd_seq_create_simple_port(seq, "probe", SND_SEQ_PORT_CAP_READ, SND_SEQ_PORT_TYPE_MIDI_GENERIC);
+    myPort = snd_seq_create_simple_port(seq, "probe", SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ, SND_SEQ_PORT_TYPE_MIDI_GENERIC);
+    // Kernel rawmidi ports (the USB MIDI gadget seen from the host) only take events after a subscription.
+    if (snd_seq_connect_to(seq, myPort, dstClient, dstPort) < 0) std::fprintf(stderr, "note: could not subscribe to %d:%d (sending unsubscribed)\n", dstClient, dstPort);
 
     snd_pcm_t* pcm = nullptr;
     if (snd_pcm_open(&pcm, capDev.c_str(), SND_PCM_STREAM_CAPTURE, 0) < 0) { std::fprintf(stderr, "pcm open %s failed\n", capDev.c_str()); return 1; }
@@ -103,7 +106,9 @@ int main(int argc, char** argv) {
     };
 
     if (mode == "chord") {
-        double t0 = now(), tr, peak = 0;
+        double tr, peak = 0;
+        for (double t = now(); now() - t < warmup;) readChunk(tr); // see --warmup
+        double t0 = now();
         for (int k = 0; k < notes; ++k) sendNote(true, 48 + 3 * k, 100);
         long chunks = 0;
         while (now() - t0 < seconds) {
@@ -120,8 +125,8 @@ int main(int argc, char** argv) {
     std::vector<double> lat;
     int misses = 0;
     double tr;
-    // settle: read ~1 s of silence first
-    for (double t = now(); now() - t < 1.0;) readChunk(tr);
+    // settle: read silence first (--warmup S; a USB gadget needs the capture open before the synth starts)
+    for (double t = now(); now() - t < warmup;) readChunk(tr);
     for (int trial = 0; trial < count; ++trial) {
         const int note = 60;
         const double t0 = now();
