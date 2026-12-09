@@ -52,6 +52,15 @@ bool loadPanelSettings(const std::string& path, PanelSettings& out) {
         if (!eq) continue;
         *eq = '\0';
         const char* key = line;
+        if (!std::strcmp(key, "usb_mode")) { // the only non-numeric key; unknown words keep the current value
+            // Exact words only, like scripts/usb-mode.sh: the panel must never show a mode the
+            // privileged applier would read differently ("audioX" is neither).
+            std::string word(eq + 1);
+            while (!word.empty() && (word.back() == '\n' || word.back() == '\r')) word.pop_back();
+            if (word == "audio") s.usbMode = UsbMode::Audio;
+            else if (word == "ethernet") s.usbMode = UsbMode::Ethernet;
+            continue;
+        }
         const long v = std::strtol(eq + 1, nullptr, 10);
         if (v < 0 || v > 255) continue;
         if (!std::strcmp(key, "brightness")) s.brightness = static_cast<std::uint8_t>(v);
@@ -72,9 +81,10 @@ bool savePanelSettings(const std::string& path, const PanelSettings& s) {
     if (!f) return false;
     const int n = std::fprintf(f,
                                "brightness=%u\ndim_after_min=%u\ndim_level=%u\nsleep_after_min=%u\n"
-                               "flip=%u\nreverse_encoder=%u\n",
+                               "flip=%u\nreverse_encoder=%u\nusb_mode=%s\n",
                                s.brightness, s.dimAfterMin, s.dimLevel, s.sleepAfterMin,
-                               s.flip ? 1u : 0u, s.reverseEncoder ? 1u : 0u);
+                               s.flip ? 1u : 0u, s.reverseEncoder ? 1u : 0u,
+                               s.usbMode == UsbMode::Audio ? "audio" : "ethernet");
     const bool ok = n > 0 && std::fflush(f) == 0;
     const bool closed = std::fclose(f) == 0;
     if (!ok || !closed) { std::remove(tmp.c_str()); return false; }

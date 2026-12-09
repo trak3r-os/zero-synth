@@ -260,20 +260,51 @@ ZERO_TEST(PanelHw, SettingsFileRoundTripsAndSanitizes) {
     s.sleepAfterMin = 60;
     s.flip = true;
     s.reverseEncoder = true;
+    s.usbMode = UsbMode::Audio;
     ZERO_CHECK(savePanelSettings(path, s));
     PanelSettings back;
     ZERO_CHECK(loadPanelSettings(path, back));
     ZERO_CHECK(back == s);
+    ZERO_CHECK(back.usbMode == UsbMode::Audio);
+    {   // the privileged applier (scripts/usb-mode.sh) greps this exact line
+        std::FILE* r = std::fopen(path.c_str(), "r");
+        ZERO_CHECK(r != nullptr);
+        char buf[256] = {0};
+        const std::size_t n = std::fread(buf, 1, sizeof(buf) - 1, r);
+        std::fclose(r);
+        ZERO_CHECK(n > 0 && std::string(buf).find("\nusb_mode=audio\n") != std::string::npos);
+    }
+    s.usbMode = UsbMode::Ethernet;
+    ZERO_CHECK(savePanelSettings(path, s));
+    PanelSettings eth;
+    eth.usbMode = UsbMode::Audio;                          // file must override the in-memory value
+    ZERO_CHECK(loadPanelSettings(path, eth) && eth.usbMode == UsbMode::Ethernet);
     // Garbage values are clamped; unknown keys and bad lines are ignored.
     std::FILE* f = std::fopen(path.c_str(), "w");
     ZERO_CHECK(f != nullptr);
-    std::fputs("brightness=0\ndim_level=0\nnonsense\nunknown=3\nsleep_after_min=999\n", f);
+    std::fputs("brightness=0\ndim_level=0\nnonsense\nunknown=3\nsleep_after_min=999\nusb_mode=bogus\n", f);
     std::fclose(f);
     PanelSettings clamped;
     ZERO_CHECK(loadPanelSettings(path, clamped));
     ZERO_CHECK(clamped.brightness == 10);
     ZERO_CHECK(clamped.dimLevel == 1);
     ZERO_CHECK(clamped.sleepAfterMin == PanelSettings{}.sleepAfterMin); // 999 does not fit: line skipped
+    ZERO_CHECK(clamped.usbMode == UsbMode::Ethernet);                   // unknown word: safe default kept
+    for (const char* bogus : {"usb_mode=audiox\n", "usb_mode=Audio\n", "usb_mode=audio ;x\n", "usb_mode=\n"}) {
+        std::FILE* g = std::fopen(path.c_str(), "w");
+        ZERO_CHECK(g != nullptr);
+        std::fputs(bogus, g);
+        std::fclose(g);
+        PanelSettings keep;                                              // default = Ethernet
+        ZERO_CHECK(loadPanelSettings(path, keep) && keep.usbMode == UsbMode::Ethernet);
+    }
+    {   // exact "audio" with CRLF is still audio
+        std::FILE* g = std::fopen(path.c_str(), "w");
+        std::fputs("usb_mode=audio\r\n", g);
+        std::fclose(g);
+        PanelSettings a;
+        ZERO_CHECK(loadPanelSettings(path, a) && a.usbMode == UsbMode::Audio);
+    }
     std::remove(path.c_str());
     PanelSettings missing;
     ZERO_CHECK(!loadPanelSettings("does/not/exist.conf", missing));

@@ -71,8 +71,12 @@ if [[ ! -d configs/c.1 ]]; then
   echo "MIDI + UAC2 audio" > configs/c.1/strings/0x409/configuration
   echo 250 > configs/c.1/MaxPower
 fi
-ln -sf "$CFG/$GADGET/functions/midi.usb0" "$CFG/$GADGET/configs/c.1/midi.usb0"
+# Order matters: link UAC2 BEFORE MIDI. Measured on hardware (Pi Zero, kernel 6.18, Linux x86_64
+# host): with MIDI first, snd-usb-audio logs "bogus bTerminalLink 2" and creates the MIDI port but
+# no audio PCM; with UAC2 first the PCM appears and a captured WAV is bit-exact. (Likely cause:
+# f_midi also exposes an Audio Control interface and the host takes the first one; not verified.)
 ln -sf "$CFG/$GADGET/functions/uac2.usb0" "$CFG/$GADGET/configs/c.1/uac2.usb0"
+ln -sf "$CFG/$GADGET/functions/midi.usb0" "$CFG/$GADGET/configs/c.1/midi.usb0"
 
 echo "$UDC" > UDC
 echo "ZERO-OS USB MIDI and 44.1 kHz stereo output bound to $UDC"

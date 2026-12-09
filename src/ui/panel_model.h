@@ -35,8 +35,8 @@ constexpr int kHomeItemCount = 5;
 const char* homeItemName(int index);
 
 // Rows of the Settings screen, in display order.
-enum class SettingsRow : std::uint8_t { Brightness, AutoDim, DimLevel, Sleep, Flip, Encoder, Back };
-constexpr int kSettingsRowCount = 7;
+enum class SettingsRow : std::uint8_t { Brightness, AutoDim, DimLevel, Sleep, Flip, Encoder, UsbMode, Back };
+constexpr int kSettingsRowCount = 8;
 
 // A panel-originated engine write. Hosts that render audio on a dedicated
 // worker install a command sink so these are applied on the same command

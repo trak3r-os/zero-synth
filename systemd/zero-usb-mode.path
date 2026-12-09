@@ -1,0 +1,11 @@
+[Unit]
+Description=ZERO-OS watch the panel settings for a USB mode change
+Documentation=https://github.com/trak3r-os/zero-synth
+
+[Path]
+# The panel writes this file atomically (temp file + rename) each time settings are confirmed.
+PathChanged=/var/lib/zero-os/panel.conf
+Unit=zero-usb-mode.service
+
+[Install]
+WantedBy=multi-user.target

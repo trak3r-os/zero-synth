@@ -68,6 +68,8 @@ add_test(NAME suite_app_config COMMAND zero_tests --filter AppConfig)
 # copy of config.txt (no root needed thanks to ZERO_BOOT_DIR/ZERO_CONF_FILE).
 add_test(NAME suite_set_profile
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_set_profile.sh ${CMAKE_SOURCE_DIR})
+add_test(NAME suite_usb_mode
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_usb_mode.sh ${CMAKE_SOURCE_DIR})
 
 # The real zero-link.tmod source, built natively against the TRACK3R-OS SDK and driven through its
 # ABI entry points with a fake host. Optional: needs a TRACK3R-OS checkout with module/sdk/o3module.h

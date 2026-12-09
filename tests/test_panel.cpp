@@ -391,11 +391,41 @@ ZERO_TEST(Panel, SettingsEditAppliesLiveCommitsAndCancelRestores) {
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.settings().flip);
     ZERO_CHECK(p.consumeSettingsSave());
-    // BACK row leaves the screen.
-    for (int i = 0; i < 2; ++i) p.handleAction(PanelAction::Next);
+    // BACK row leaves the screen (ENCODER and USB MODE sit in between).
+    for (int i = 0; i < 3; ++i) p.handleAction(PanelAction::Next);
     ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::Back));
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.screen() == PanelScreen::Home);
+}
+
+ZERO_TEST(Panel, UsbModeNeedsConfirmationAndCancelKeepsTheOldMode) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    openMenu(p, HomeItem::Settings);
+    ZERO_CHECK(p.settings().usbMode == UsbMode::Ethernet); // safe default: SSH link stays
+    for (int i = 0; i < static_cast<int>(SettingsRow::UsbMode); ++i) p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::UsbMode));
+    ZERO_CHECK(PanelModel::settingsRowName(p.cursor()) == "USB MODE");
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "ETHERNET");
+    p.handleAction(PanelAction::Select);                  // enter edit: nothing is requested yet
+    ZERO_CHECK(p.settingsEditing());
+    ZERO_CHECK(!p.consumeSettingsSave());
+    p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.settings().usbMode == UsbMode::Audio);
+    ZERO_CHECK(p.settingsRowValue(p.cursor()) == "AUDIO");
+    ZERO_CHECK(!p.consumeSettingsSave());                  // still only previewed, not persisted
+    p.handleAction(PanelAction::Back);                     // cancel
+    ZERO_CHECK(p.settings().usbMode == UsbMode::Ethernet);
+    ZERO_CHECK(!p.consumeSettingsSave());
+    p.handleAction(PanelAction::Select);
+    p.handleAction(PanelAction::Prev);                     // either direction flips a two-value row
+    ZERO_CHECK(p.settings().usbMode == UsbMode::Audio);
+    p.handleAction(PanelAction::Select);                   // confirm: now it is persisted
+    ZERO_CHECK(!p.settingsEditing());
+    ZERO_CHECK(p.consumeSettingsSave());
+    ZERO_CHECK(p.settings().usbMode == UsbMode::Audio);
+    // The row renders inside the 16-column text view and the 128x64 screen's value column.
+    for (const auto& l : p.renderLines()) ZERO_CHECK(l.size() <= 16);
 }
 
 ZERO_TEST(Panel, ReverseEncoderSettingSwapsRotationOnly) {

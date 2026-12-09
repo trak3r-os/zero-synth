@@ -1,5 +1,5 @@
 // ZERO-OS — panel settings (display brightness, auto-dim, sleep (minimum brightness), flip,
-// encoder direction) plus the idle timer that drives auto-dim. Pure logic:
+// encoder direction, USB mode) plus the idle timer that drives auto-dim. Pure logic:
 // no hardware, no clock of its own, unit-tested on the host. Persistence is a
 // tiny key=value text file written atomically by the UI thread only (never
 // the audio thread).
@@ -10,6 +10,14 @@
 
 namespace zero::ui {
 
+// USB role of the OTG port when the Pi Zero is a USB device (audioface profile):
+//   Ethernet - USB Ethernet only (SSH/bench link, the board's default `g_ether`).
+//   Audio    - USB MIDI + UAC2 audio for the Audioface / a computer; NO Ethernet.
+// The panel only records the choice (`usb_mode=` in the settings file); a separate
+// root-owned systemd unit applies it (scripts/usb-mode.sh). The UI and the audio
+// daemon have no privileges to touch the USB gadget themselves.
+enum class UsbMode : std::uint8_t { Ethernet, Audio };
+
 struct PanelSettings {
     std::uint8_t brightness = 80;   // percent, 10..100
     std::uint8_t dimAfterMin = 2;   // 0 = never dim
@@ -17,11 +25,12 @@ struct PanelSettings {
     std::uint8_t sleepAfterMin = 10;  // 0 = never drop to minimum brightness
     bool flip = false;              // rotate the picture 180 degrees
     bool reverseEncoder = false;    // swap rotation direction
+    UsbMode usbMode = UsbMode::Ethernet; // requested USB gadget mode (applied by usb-mode.sh)
 
     bool operator==(const PanelSettings& o) const {
         return brightness == o.brightness && dimAfterMin == o.dimAfterMin &&
                dimLevel == o.dimLevel && sleepAfterMin == o.sleepAfterMin && flip == o.flip &&
-               reverseEncoder == o.reverseEncoder;
+               reverseEncoder == o.reverseEncoder && usbMode == o.usbMode;
     }
     bool operator!=(const PanelSettings& o) const { return !(*this == o); }
 };

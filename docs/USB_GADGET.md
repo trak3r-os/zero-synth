@@ -17,6 +17,39 @@ the synth profile. USB Ethernet and the synth profile currently need the
 same controller, so the script reports an occupied controller without
 unbinding it. The direct USB SSH bench uses the USB Ethernet profile.
 
+## Choosing the USB mode from the panel
+
+Settings > **USB MODE** (push to edit, rotate to change, push to confirm, Back to cancel):
+
+- **ETHERNET** (default): USB Ethernet only (`g_ether`), the SSH/bench link.
+- **AUDIO**: the production gadget, USB MIDI + UAC2 stereo 44.1 kHz. **No Ethernet**: a USB SSH
+  session ends; switch back on the panel.
+
+The panel only writes `usb_mode=ethernet|audio` into its settings file
+(`/var/lib/zero-os/panel.conf`); the UI and the daemon run unprivileged and cannot change the
+gadget. `zero-usb-mode.path` notices the change and starts `zero-usb-mode.service` (root), which
+runs `scripts/usb-mode.sh apply`. The same unit runs at boot, so the saved mode survives reboots.
+`usb-mode.sh` is idempotent, runtime-only (nothing in `/boot` or `/etc`), reads exactly one
+strictly matched line from the settings file, rolls back to `g_ether` if a switch fails half-way,
+does nothing in the `standalone` profile (the Pi is the USB host there), and restarts
+`zero-os.service` after a change so the daemon re-opens or drops the UAC2 sound card.
+
+```bash
+sudo scripts/usb-mode.sh status                 # active mode and what the panel asked for
+sudo scripts/usb-mode.sh audio --dry-run        # show the plan only
+sudo scripts/usb-mode.sh ethernet               # force a mode by hand (e.g. from the console)
+```
+
+The settings file is the source of truth: a mode forced by hand lasts only until the next `apply`
+(the next time the panel saves a setting, or a reboot).
+
+`scripts/install.sh` installs the script and both units. Status: the panel row is simulator-tested;
+the explicit `audio`/`ethernet` switch was run on the real board; the panel-driven path and the
+units are **not yet tested on hardware** (see `docs/DEVELOPMENT_STATUS.md`).
+
+The gadget links UAC2 **before** MIDI on purpose: with MIDI first a Linux host created the MIDI
+port but no audio PCM (`bogus bTerminalLink`).
+
 ## Bench: record the UAC2 audio on a computer while keeping SSH
 
 The Pi's USB-Ethernet link (`g_ether`) and the synth gadget share one controller, and
@@ -27,7 +60,8 @@ survive:
 
 ```bash
 # on the Pi (needs root; runtime only, nothing in /boot or /etc is touched)
-sudo scripts/uac2-bench.sh up --revert-after 30   # dead-man timer restores g_ether
+sudo scripts/uac2-bench.sh check                  # optional: build the gadget WITHOUT binding it (link untouched)
+sudo scripts/uac2-bench.sh up --revert-after 30   # dead-man timer restores g_ether; a failed switch rolls back by itself
 scripts/uac2-bench.sh status
 # render something to play, e.g. the engine sweep:
 build/tools/zero-engine-check --presets presets --out ~/wavs
@@ -49,7 +83,9 @@ normal `g_ether` state.
 
 ## Validation status
 
-- Linux: expected to work with `snd-usb-audio` + ALSA seq (standard classes).
+- Linux x86_64 host, real Pi Zero (2026-12-09): the UAC2 stream was captured bit-exact (14/14 WAVs
+  through the Ethernet+UAC2+MIDI bench gadget, 1 WAV through the audio-only production gadget);
+  the MIDI port enumerates. The daemon's own ALSA backend into the gadget is not yet exercised.
 - macOS / Windows: **not yet validated** — UAC2 is class-compliant so it
   should enumerate without drivers, but this must be tested per platform
   before claiming compatibility. Track results in

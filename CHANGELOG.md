@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased — engine hardening from a per-engine stress sweep, 2026-12-08
+## Unreleased — USB mode switch, UAC2 on hardware, 2026-12-09
+
+- **Settings > USB MODE** (ETHERNET / AUDIO) on the panel, persisted as `usb_mode=` in the panel
+  settings file; applied by a root-side `zero-usb-mode.path` + `.service` running the new
+  `scripts/usb-mode.sh` (idempotent, runtime-only, rollback to `g_ether` on failure, no-op in the
+  `standalone` profile). Default stays ETHERNET. AUDIO has no Ethernet.
+- **Fixed `scripts/setup-usb-gadget.sh`**: UAC2 is now linked before MIDI. With MIDI first a Linux host
+  got the MIDI port but no audio PCM (`bogus bTerminalLink`).
+- **Fixed `scripts/uac2-bench.sh`**: unset `g_ether` MACs read back as `(null)` and aborted the switch;
+  now only real MACs are used, a failed switch rolls back to `g_ether`, output goes to the journal,
+  and `check` builds the gadget without binding it.
+- UAC2 audio captured on a real Pi Zero: 14/14 WAVs bit-exact over the bench gadget.
+
+## Engine hardening from a per-engine stress sweep, 2026-12-08
 
 New `EngineStress` suite (every engine, every factory preset), built under ASan+UBSan, and the
 `zero-engine-check` tool. Fixed what they found:

@@ -259,6 +259,7 @@ std::string PanelModel::settingsRowName(int row) {
     case SettingsRow::Sleep: return "SLEEP";
     case SettingsRow::Flip: return "FLIP";
     case SettingsRow::Encoder: return "ENCODER";
+    case SettingsRow::UsbMode: return "USB MODE";
     case SettingsRow::Back: return "BACK";
     }
     return "";
@@ -273,6 +274,7 @@ std::string PanelModel::settingsRowValue(int row) const {
     case SettingsRow::Sleep: return minutes(settings_.sleepAfterMin);
     case SettingsRow::Flip: return settings_.flip ? "ON" : "OFF";
     case SettingsRow::Encoder: return settings_.reverseEncoder ? "REVERSE" : "NORMAL";
+    case SettingsRow::UsbMode: return settings_.usbMode == UsbMode::Audio ? "AUDIO" : "ETHERNET";
     case SettingsRow::Back: return "";
     }
     return "";
@@ -296,6 +298,9 @@ void PanelModel::stepSetting(int row, int delta) {
     case SettingsRow::Sleep:
         s.sleepAfterMin = stepChoice(SettingChoices::kSleepAfter, std::size(SettingChoices::kSleepAfter),
                                    s.sleepAfterMin, delta);
+        break;
+    case SettingsRow::UsbMode: // two values: any rotation flips it (edit mode = confirm before it persists)
+        s.usbMode = s.usbMode == UsbMode::Audio ? UsbMode::Ethernet : UsbMode::Audio;
         break;
     case SettingsRow::Flip:
     case SettingsRow::Encoder:

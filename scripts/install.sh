@@ -41,7 +41,7 @@ for license in "$ROOT"/third_party/*/LICENSE; do
   install -D -m 0644 "$license" "$PREFIX/share/zero-os/third_party/$component/LICENSE"
 done
 install -d "$PREFIX/libexec/zero-os"
-install -m 0755 "$ROOT"/scripts/{diagnose,set-profile,setup-usb-gadget,setup-usb-host,setup-hardware}.sh "$PREFIX/libexec/zero-os/"
+install -m 0755 "$ROOT"/scripts/{diagnose,set-profile,setup-usb-gadget,setup-usb-host,setup-hardware,usb-mode}.sh "$PREFIX/libexec/zero-os/"
 install -d /etc/zero-os
 # Runtime config: keep an existing one (it holds the active profile).
 if [[ ! -f /etc/zero-os/zero-os.conf ]]; then
@@ -58,8 +58,17 @@ if [[ -f /etc/systemd/system/zero-os.service ]] &&
   cp -a /etc/systemd/system/zero-os.service /etc/systemd/system/zero-os.service.bak.$(date +%s)
 fi
 install -m 0644 "$ROOT/systemd/zero-os.service" /etc/systemd/system/zero-os.service
+# USB mode switching (panel Settings > USB MODE): a root-side .path/.service pair applies the choice.
+for unit in zero-usb-mode.service zero-usb-mode.path; do
+  if [[ -f /etc/systemd/system/$unit ]] && ! cmp -s "$ROOT/systemd/$unit" /etc/systemd/system/$unit; then
+    cp -a /etc/systemd/system/$unit /etc/systemd/system/$unit.bak.$(date +%s)
+  fi
+  install -m 0644 "$ROOT/systemd/$unit" /etc/systemd/system/$unit
+done
 
 systemctl daemon-reload
 systemctl enable zero-os.service
+# Enabled, not started: the default mode (ethernet) is what the board already runs.
+systemctl enable zero-usb-mode.path zero-usb-mode.service
 echo "Installed to $PREFIX, service enabled. Start with: systemctl start zero-os.service"
 echo "Revert with: sudo scripts/uninstall.sh"

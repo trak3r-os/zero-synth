@@ -6,6 +6,7 @@
 #
 #   sudo scripts/uac2-bench.sh up [--revert-after MIN]   # default 30; 0 = never
 #   sudo scripts/uac2-bench.sh down                      # back to g_ether
+#   sudo scripts/uac2-bench.sh check                     # build the gadget WITHOUT binding it (link untouched)
 #   scripts/uac2-bench.sh status
 #   scripts/uac2-bench.sh up --dry-run                   # print the plan, change nothing
 #
@@ -19,6 +20,9 @@
 #     `down` after MIN minutes even if nobody is logged in.
 #   * Idempotent: `up` on an already-active bench gadget is a no-op; `down` on a
 #     board that is not switched is a no-op.
+#   * `up` loads all modules and builds the whole gadget before it drops g_ether; if any
+#     step fails an ERR trap removes the gadget and restores g_ether (same MACs/IPv4).
+#     Output goes to the systemd journal (journalctl -u zero-uac2-bench-up) and $LOG.
 #   * Never unbinds a controller that something else (not g_ether / this script)
 #     is using.
 # Not validated on macOS/Windows hosts; the ECM interface needs a Linux/macOS host.
@@ -79,40 +83,23 @@ status() {
   return 0
 }
 
-do_up_internal() { # runs detached from the caller's SSH session
-  exec >>"$LOG" 2>&1
-  say "up: $(date -Is)"
-  local udc; udc="$(udc_name)"
-  if [[ -n "$(bound_gadget_udc)" ]]; then say "already bound"; return 0; fi
+valid_mac() { # echo $1 if it is a colon-separated MAC, nothing otherwise
+  if [[ "${1:-}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then echo "$1"; fi
+  return 0
+}
 
-  local fn; fn="$(cat "/sys/class/udc/$udc/function" 2>/dev/null || true)"
-  if [[ -n "$fn" && "$fn" != "g_ether" ]]; then
-    say "controller is used by '$fn', refusing to unbind it"; return 1
-  fi
-
-  # Remember what the host-side USB Ethernet interface relies on.
-  local host_addr="" dev_addr="" ipv4=""
-  if [[ -r /sys/module/g_ether/parameters/host_addr ]]; then host_addr="$(cat /sys/module/g_ether/parameters/host_addr)"; fi
-  if [[ -r /sys/module/g_ether/parameters/dev_addr ]]; then dev_addr="$(cat /sys/module/g_ether/parameters/dev_addr)"; fi
-  [[ -z "$dev_addr" && -r /sys/class/net/usb0/address ]] && dev_addr="$(cat /sys/class/net/usb0/address)"
-  ipv4="$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | head -1 || true)"
-  if [[ -z "$host_addr" || -z "$dev_addr" ]]; then
-    say "WARNING: cannot read g_ether MAC addresses; the host Ethernet interface will get a new MAC/name"
-  fi
-  {
-    echo "HOST_ADDR=$host_addr"
-    echo "DEV_ADDR=$dev_addr"
-    echo "USB0_IPV4=$ipv4"
-  } > "$STATE"
-  say "saved state: host=$host_addr dev=$dev_addr ipv4=$ipv4"
-
-  [[ "$fn" == "g_ether" ]] && modprobe -r g_ether
+load_modules() {
   modprobe libcomposite
   modprobe usb_f_ecm
   modprobe usb_f_uac2
   modprobe usb_f_midi
   mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config
+}
 
+# Create the composite gadget in ConfigFS WITHOUT binding it to the controller.
+# $1 = host MAC (may be empty), $2 = device MAC (may be empty)
+build_gadget() {
+  local host_addr="$1" dev_addr="$2"
   mkdir -p "$CFG/$GADGET"
   cd "$CFG/$GADGET"
   echo 0x1d6b > idVendor
@@ -125,8 +112,8 @@ do_up_internal() { # runs detached from the caller's SSH session
   echo "000001" > strings/0x409/serialnumber
 
   mkdir -p functions/ecm.usb0
-  [[ -n "$host_addr" ]] && echo "$host_addr" > functions/ecm.usb0/host_addr
-  [[ -n "$dev_addr"  ]] && echo "$dev_addr"  > functions/ecm.usb0/dev_addr
+  if [[ -n "$host_addr" ]]; then echo "$host_addr" > functions/ecm.usb0/host_addr; fi
+  if [[ -n "$dev_addr"  ]]; then echo "$dev_addr"  > functions/ecm.usb0/dev_addr; fi
 
   mkdir -p functions/uac2.usb0
   echo 0x3   > functions/uac2.usb0/p_chmask   # stereo playback (device -> host)
@@ -141,7 +128,104 @@ do_up_internal() { # runs detached from the caller's SSH session
   ln -sfn "$CFG/$GADGET/functions/ecm.usb0"  configs/c.1/ecm.usb0
   ln -sfn "$CFG/$GADGET/functions/uac2.usb0" configs/c.1/uac2.usb0
   ln -sfn "$CFG/$GADGET/functions/midi.usb0" configs/c.1/midi.usb0
+  cd /
+}
+
+# Unbind and delete the bench gadget (all best-effort, safe to call twice).
+remove_gadget() {
+  if [[ -d "$CFG/$GADGET" ]]; then
+    cd "$CFG/$GADGET" 2>/dev/null && {
+      echo "" > UDC 2>/dev/null || true
+      rm -f configs/c.1/ecm.usb0 configs/c.1/uac2.usb0 configs/c.1/midi.usb0
+      rmdir configs/c.1/strings/0x409 configs/c.1 2>/dev/null || true
+      rmdir functions/ecm.usb0 functions/uac2.usb0 functions/midi.usb0 2>/dev/null || true
+      rmdir strings/0x409 2>/dev/null || true
+    }
+    cd / && rmdir "$CFG/$GADGET" 2>/dev/null || true
+  else
+    say "bench gadget not present"
+  fi
+}
+
+# Put g_ether back (same MACs / usb0 IPv4 as saved by `up`) if it is not loaded.
+restore_g_ether() {
+  if ! lsmod | grep -q '^g_ether '; then
+    local host_addr="" dev_addr="" ipv4=""
+    if [[ -f "$STATE" ]]; then source "$STATE"; fi
+    host_addr="${HOST_ADDR:-}"; dev_addr="${DEV_ADDR:-}"; ipv4="${USB0_IPV4:-}"
+    local opts=()
+    if [[ -n "$host_addr" ]]; then opts+=("host_addr=$host_addr"); fi
+    if [[ -n "$dev_addr"  ]]; then opts+=("dev_addr=$dev_addr"); fi
+    modprobe g_ether "${opts[@]}"
+    for _ in $(seq 1 20); do [[ -e /sys/class/net/usb0 ]] && break; sleep 0.5; done
+    ip link set usb0 up 2>/dev/null || true
+    if [[ -n "$ipv4" ]]; then
+      sleep 3
+      ip -4 -o addr show usb0 | grep -q "${ipv4%/*}" || ip addr add "$ipv4" dev usb0 || true
+    fi
+  fi
+  rm -f "$STATE"
+  systemctl stop zero-uac2-bench-revert.timer 2>/dev/null || true
+}
+
+# Called by the ERR trap of `_up`: a failed switch must never leave the board
+# without a USB link, so tear the half-built gadget down and bring g_ether back.
+rollback_up() {
+  trap - ERR
+  set +e +x
+  say "ROLLBACK: removing the bench gadget and restoring g_ether"
+  remove_gadget
+  restore_g_ether
+  say "rollback done (g_ether restored); see this log or: journalctl -u zero-uac2-bench-up"
+}
+
+do_up_internal() { # runs detached from the caller's SSH session
+  # stdout/stderr go to the systemd journal (survives a reboot) AND to $LOG.
+  exec > >(tee -a "$LOG") 2>&1
+  say "up: $(date -Is)"
+  PS4='+ [uac2-bench:${LINENO}] '
+  set -xE
+  trap 'rc=$?; set +x; say "FAILED rc=$rc at line $LINENO: $BASH_COMMAND"; rollback_up; exit $rc' ERR
+  local udc; udc="$(udc_name)"
+  if [[ -n "$(bound_gadget_udc)" ]]; then say "already bound"; return 0; fi
+
+  local fn; fn="$(cat "/sys/class/udc/$udc/function" 2>/dev/null || true)"
+  if [[ -n "$fn" && "$fn" != "g_ether" ]]; then
+    say "controller is used by '$fn', refusing to unbind it"; return 1
+  fi
+
+  # Remember what the host-side USB Ethernet interface relies on.
+  local host_addr="" dev_addr="" ipv4=""
+  if [[ -r /sys/module/g_ether/parameters/host_addr ]]; then host_addr="$(cat /sys/module/g_ether/parameters/host_addr)"; fi
+  if [[ -r /sys/module/g_ether/parameters/dev_addr ]]; then dev_addr="$(cat /sys/module/g_ether/parameters/dev_addr)"; fi
+  if [[ -z "$dev_addr" && -r /sys/class/net/usb0/address ]]; then dev_addr="$(cat /sys/class/net/usb0/address)"; fi
+  ipv4="$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | head -1 || true)"
+  # Unset g_ether parameters read back as the literal string "(null)": keep only real MACs.
+  host_addr="$(valid_mac "$host_addr")"; dev_addr="$(valid_mac "$dev_addr")"
+  if [[ -z "$dev_addr" && -r /sys/class/net/usb0/address ]]; then dev_addr="$(valid_mac "$(cat /sys/class/net/usb0/address)")"; fi
+  # The host-side MAC of a randomly addressed g_ether is not readable on the Pi; take it
+  # from the neighbour entry of the host that is talking to us over usb0 (our SSH peer).
+  if [[ -z "$host_addr" ]]; then
+    host_addr="$(valid_mac "$(ip -o neigh show dev usb0 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print $(i+1); exit}}')")"
+  fi
+  if [[ -z "$host_addr" || -z "$dev_addr" ]]; then
+    say "WARNING: cannot read g_ether MAC addresses; the host Ethernet interface will get a new MAC/name"
+  fi
+  {
+    echo "HOST_ADDR=$host_addr"
+    echo "DEV_ADDR=$dev_addr"
+    echo "USB0_IPV4=$ipv4"
+  } > "$STATE"
+  say "saved state: host=$host_addr dev=$dev_addr ipv4=$ipv4"
+
+  # Load every module and build the whole gadget BEFORE letting go of g_ether,
+  # so a missing module or a configfs error fails while the SSH link is intact.
+  load_modules
+  build_gadget "$host_addr" "$dev_addr"
+  if [[ "$fn" == "g_ether" ]]; then modprobe -r g_ether; fi
+  cd "$CFG/$GADGET"
   echo "$udc" > UDC
+  cd /
   say "bound to $udc"
 
   # usb0 comes back (NetworkManager normally re-applies its profile); make sure.
@@ -153,41 +237,36 @@ do_up_internal() { # runs detached from the caller's SSH session
       ip -4 -o addr show usb0 | grep -q "${ipv4%/*}" || ip addr add "$ipv4" dev usb0 || true
     fi
   fi
+  trap - ERR
+  set +x
   say "up done"
+}
+
+# Non-disruptive preflight: load the modules and create the full ConfigFS gadget
+# but do NOT bind it, so g_ether and the SSH link are untouched. Then remove it.
+do_check() {
+  local rc=0
+  say "check: loading modules and building the gadget without binding it"
+  # errexit is ignored inside `&&`/`||`/`if` contexts, so run the steps in a plain
+  # subshell with its own `set -e` and read its exit status afterwards.
+  set +e
+  ( set -e; load_modules; build_gadget 02:00:00:00:00:01 02:00:00:00:00:02 )  # locally administered sample MACs
+  rc=$?
+  set -e
+  if (( rc == 0 )); then
+    say "check OK: modules load, functions/config created ($(ls "$CFG/$GADGET/functions" | tr '\n' ' '))"
+  else
+    say "check FAILED (rc=$rc)"
+  fi
+  remove_gadget
+  return $rc
 }
 
 do_down() {
   exec > >(tee -a "$LOG") 2>&1
   say "down: $(date -Is)"
-  if [[ -n "$(bound_gadget_udc)" || -d "$CFG/$GADGET" ]]; then
-    cd "$CFG/$GADGET" 2>/dev/null && {
-      echo "" > UDC 2>/dev/null || true
-      rm -f configs/c.1/ecm.usb0 configs/c.1/uac2.usb0 configs/c.1/midi.usb0
-      rmdir configs/c.1/strings/0x409 configs/c.1 2>/dev/null || true
-      rmdir functions/ecm.usb0 functions/uac2.usb0 functions/midi.usb0 2>/dev/null || true
-      rmdir strings/0x409 2>/dev/null || true
-      cd / && rmdir "$CFG/$GADGET" 2>/dev/null || true
-    }
-  else
-    say "bench gadget not present"
-  fi
-  if ! lsmod | grep -q '^g_ether '; then
-    local host_addr="" dev_addr="" ipv4=""
-    [[ -f "$STATE" ]] && source "$STATE"
-    host_addr="${HOST_ADDR:-}"; dev_addr="${DEV_ADDR:-}"; ipv4="${USB0_IPV4:-}"
-    local opts=()
-    [[ -n "$host_addr" ]] && opts+=("host_addr=$host_addr")
-    [[ -n "$dev_addr" ]] && opts+=("dev_addr=$dev_addr")
-    modprobe g_ether "${opts[@]}"
-    for _ in $(seq 1 20); do [[ -e /sys/class/net/usb0 ]] && break; sleep 0.5; done
-    ip link set usb0 up 2>/dev/null || true
-    if [[ -n "$ipv4" ]]; then
-      sleep 3
-      ip -4 -o addr show usb0 | grep -q "${ipv4%/*}" || ip addr add "$ipv4" dev usb0 || true
-    fi
-  fi
-  rm -f "$STATE"
-  systemctl stop zero-uac2-bench-revert.timer 2>/dev/null || true
+  remove_gadget
+  restore_g_ether
   say "down done"
 }
 
@@ -209,6 +288,7 @@ case "$CMD" in
     say "switching; the USB link may drop for a few seconds. Log: $LOG"
     systemd-run --quiet --collect --unit=zero-uac2-bench-up "$SELF" _up
     ;;
+  check) need_root; do_check ;;
   _up) need_root; do_up_internal ;;
   down) need_root; do_down ;;
   *) sed -n '2,25p' "$0"; exit 2 ;;

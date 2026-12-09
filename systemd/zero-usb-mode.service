@@ -1,0 +1,21 @@
+[Unit]
+Description=ZERO-OS apply the USB gadget mode chosen on the panel (Settings > USB MODE)
+Documentation=https://github.com/trak3r-os/zero-synth
+# g_ether is loaded at boot by modules-load; this unit then moves to the saved mode if it differs.
+After=systemd-modules-load.service local-fs.target
+# The panel can save settings several times in a row; a start-limit trip would make systemd stop
+# the .path unit that triggers this service, silently disabling the mode switch.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Needs root: modprobe, ConfigFS and the USB device controller. The unprivileged zero-os daemon
+# only writes `usb_mode=ethernet|audio` into its settings file; this script validates that line
+# strictly and never sources the file. See scripts/usb-mode.sh and docs/USB_GADGET.md.
+ExecStart=/opt/zero-os/libexec/zero-os/usb-mode.sh apply
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
