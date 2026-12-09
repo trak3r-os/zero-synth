@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -228,7 +229,7 @@ int main(int argc, char** argv) {
         if (cmd.type == ui::PanelCommand::Type::SetParam) {
             queue.push(MidiEvent{MidiEventType::ControlChange, 0,
                                  static_cast<std::uint8_t>(cmd.param),
-                                 static_cast<std::uint8_t>(std::clamp(cmd.value, 0.0f, 1.0f) * 127.0f),
+                                 static_cast<std::uint8_t>(std::lround(std::clamp(cmd.value, 0.0f, 1.0f) * 127.0f)),
                                  0, 0, {}});
         } else {
             unsigned int h = presetHead.load(std::memory_order_acquire);

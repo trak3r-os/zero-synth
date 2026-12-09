@@ -49,9 +49,18 @@ command runs on the dev host and on the Pi, so the numbers are comparable. The
 verdicts are signal checks (finite, <= 1.0, not silent, small DC, decays after
 note-off, faster than real time): they do not judge how an engine sounds.
 
+## Panel
+
+`Panel` (`tests/test_panel.cpp`) and `PanelHw` (`tests/test_panel_hw.cpp`) cover the panel model, the worker loop and the
+settings file without any hardware. Two cases use a deferred command sink that behaves like the daemon's (the edit reaches
+the engine one block later): `Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath` and
+`Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome`. The worker polls are simulated by calling
+`pollPending()` / `pollPreview()` directly.
+
 ## Simulator vs hardware
 
 All current tests run on the host (simulator). They do **not** prove
 real-time behavior on the Pi Zero. Hardware tests (OLED, encoder, USB, ALSA
 xruns) are listed as pending in `docs/DEVELOPMENT_STATUS.md` and must be run
-on the device before claiming hardware support.
+on the device before claiming hardware support. The results of every check so far, by
+machine, are in [VERIFICATION](VERIFICATION.md).

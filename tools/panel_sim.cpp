@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
         }
         if (!valid || key == 'q') continue;
         panel.handleAction(a);
+        panel.settlePreview(); // no worker loop here: load the previewed preset right away
         if (panel.engine()) panel.noteMidiActivity();
     }
     tcsetattr(STDIN_FILENO, TCSANOW, &oldt);

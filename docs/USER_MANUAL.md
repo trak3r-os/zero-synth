@@ -20,8 +20,8 @@ audio status chip and `CPU nn%` (audio-thread DSP load, not whole-system CPU;
 `ENGINE`, `PRESET`, `MACROS`, `PERF` and `SETTINGS`: turn to highlight, push to enter.
 
 - **Engine** — all registered engines; push to switch.
-- **Preset** — the factory presets of the active engine; push to load.
-- **Macros** — the four macros (CC 21–24) with real names and values; push to edit, turn to change, push to confirm.
+- **Preset** — the factory presets of the active engine. The cursor starts on the loaded preset; turn to hear the next one (it loads once the knob rests for about 0.1 s); push to keep it and go back to Home; hold to go back and reload the preset you had on entry.
+- **Macros** — the four macros (CC 21–24) with real names and values; push to edit, turn to change, push to confirm (hold to cancel). The bar keeps the confirmed value while the audio thread applies it.
 - **Perf** — voices, render load, peak, xruns, late blocks, clips; a second page has rate, period and a confirmed counter reset.
 - **Settings** — brightness, auto-dim, dim level, sleep, flip, encoder direction, audio period, USB mode (below).
 

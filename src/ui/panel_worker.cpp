@@ -81,6 +81,7 @@ void PanelWorker::run() {
     while (running_) {
         const std::uint64_t now = nowMs();
         if (model_.applyPostedEngine()) dirty_ = true; // the host swapped the live engine
+        if (model_.pollPending()) dirty_ = true;       // a confirmed macro value settled or expired
         PanelAction a;
         bool got = false;
         while (input_.pollAction(a)) {
@@ -88,6 +89,7 @@ void PanelWorker::run() {
             model_.handleAction(a);
             got = true;
         }
+        model_.pollPreview(); // Preset screen: load the highlighted preset once the knob rests
         if (model_.consumeSettingsSave()) {
             if (!settingsPath_.empty() && !savePanelSettings(settingsPath_, model_.settings()))
                 std::fprintf(stderr, "[zero-os] panel: could not save settings to %s\n",

@@ -55,7 +55,7 @@ ZERO_TEST(Panel, PresetListAndLoadAppliesValues) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.selectEngine("westcoast");
-    ZERO_CHECK(p.presetNames().size() == 4); // bongo, pluck, bajo, drone
+    ZERO_CHECK(p.presetNames().size() >= 4); // bongo, pluck, bajo, drone + later additions
     float before = p.engine()->getParameter(wc_param::kMacroDecay);
     bool found = false;
     for (unsigned int i = 0; i < p.presetNames().size(); ++i) {
@@ -206,6 +206,94 @@ ZERO_TEST(Panel, CommandSinkRoutesWritesThroughHostPath) {
     ZERO_CHECK_NEAR(engine->getParameter(14), 0.85f, 1e-6f); // Warm Stab volume
     ZERO_CHECK_NEAR(engine->getParameter(21), engine->getParameter(5), 1e-6f);
     ZERO_CHECK(p.currentPresetName() == "Warm Stab");
+}
+
+ZERO_TEST(Panel, PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.selectEngine("westcoast");
+    ZERO_CHECK(p.presetNames().size() >= 3); // any factory set with a few presets
+    openMenu(p, HomeItem::Preset);
+    ZERO_CHECK(p.screen() == PanelScreen::Preset);
+    ZERO_CHECK(p.currentPresetName() == "(factory)");
+    // A fast spin through the list loads nothing until the knob rests, then only the last one.
+    p.handleAction(PanelAction::Next);
+    p.handleAction(PanelAction::Next);
+    p.handleAction(PanelAction::Next);
+    ZERO_CHECK(p.currentPresetName() == "(factory)");
+    for (unsigned i = 0; i + 1 < PanelModel::kPreviewSettlePolls; ++i) p.pollPreview();
+    ZERO_CHECK(p.currentPresetName() == "(factory)"); // not settled yet
+    p.pollPreview();
+    ZERO_CHECK(p.currentPresetName() != "(factory)"); // loaded by turning alone
+    ZERO_CHECK(p.screen() == PanelScreen::Preset);
+    const std::string previewed = p.currentPresetName();
+    const float fold = p.engine()->getParameter(21);
+    p.handleAction(PanelAction::Select); // accept and go back
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.currentPresetName() == previewed);
+    ZERO_CHECK_NEAR(p.engine()->getParameter(21), fold, 1e-6f);
+    // Turn and push at once, without waiting: the highlighted preset is the one that gets loaded.
+    openMenu(p, HomeItem::Preset);
+    p.handleAction(PanelAction::Next);
+    const int target = p.cursor();
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.currentPresetName() != previewed);
+    // Long push cancels: the preset loaded on entry comes back.
+    const std::string kept = p.currentPresetName();
+    openMenu(p, HomeItem::Preset);
+    ZERO_CHECK(p.cursor() == target); // the cursor starts on the loaded preset
+    p.handleAction(PanelAction::Next);
+    p.settlePreview();
+    ZERO_CHECK(p.currentPresetName() != kept);
+    p.handleAction(PanelAction::Back);
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.currentPresetName() == kept);
+}
+
+ZERO_TEST(Panel, ConfirmedMacroValueSurvivesTheAsyncCommandPath) {
+    // Regression: with the daemon's sink the engine only changes a block after the push, so the
+    // screen used to snap back to the old value right after confirming (and stayed there until
+    // something else forced a redraw). The confirmed value must be shown until the engine has it.
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto engine = EngineRegistry::instance().create("analog");
+    engine->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.adoptExternalEngine(engine.get());
+    MidiEventQueue queue(64);
+    p.setCommandSink([&](const PanelCommand& cmd) {
+        if (cmd.type == PanelCommand::Type::SetParam)
+            queue.push(MidiEvent{MidiEventType::ControlChange, 0, static_cast<std::uint8_t>(cmd.param),
+                                 static_cast<std::uint8_t>(std::lround(cmd.value * 127.0f)), 0, 0, {}});
+    });
+    openMenu(p, HomeItem::Macros);
+    const float entry = p.macroValue(0);
+    p.handleAction(PanelAction::Select);
+    for (int i = 0; i < 10; ++i) p.handleAction(PanelAction::Up);
+    const float chosen = p.editValue();
+    p.handleAction(PanelAction::Select);
+    ZERO_CHECK(!p.editing());
+    ZERO_CHECK_NEAR(engine->getParameter(21), entry, 1e-6f); // audio thread has not run yet
+    ZERO_CHECK_NEAR(p.macroValue(0), chosen, 1e-6f);         // ...but the panel keeps the new value
+    ZERO_CHECK(!p.pollPending());                            // still waiting: nothing dropped
+    ZERO_CHECK_NEAR(p.macroValue(0), chosen, 1e-6f);
+    // The audio thread applies the CC at its next block boundary.
+    std::vector<MidiEvent> events;
+    queue.drain(events, 64);
+    for (auto& ev : events) engine->handleEvent(ev);
+    ZERO_CHECK(p.pollPending()); // engine caught up: pending dropped, panel redraws
+    ZERO_CHECK_NEAR(p.macroValue(0), chosen, 1.0f / 127.0f);
+    ZERO_CHECK_NEAR(p.macroValue(0), engine->getParameter(21), 1e-6f);
+
+    // If the engine never takes the value (audio not running), the panel stops claiming it.
+    p.handleAction(PanelAction::Select);
+    for (int i = 0; i < 10; ++i) p.handleAction(PanelAction::Up);
+    p.handleAction(PanelAction::Select);
+    const float stale = engine->getParameter(21);
+    bool dropped = false;
+    for (unsigned i = 0; i < PanelModel::kPendingMaxPolls + 1 && !dropped; ++i) dropped = p.pollPending();
+    ZERO_CHECK(dropped);
+    ZERO_CHECK_NEAR(p.macroValue(0), stale, 1e-6f);
 }
 
 ZERO_TEST(Panel, PerformanceScreenMatchesHandoffFrame) {

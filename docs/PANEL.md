@@ -24,7 +24,12 @@ The next navigation and telemetry pass is specified in the
   Select switches engine at once; descriptors + macro list are republished
   together so stale edits cannot hit reused IDs.
 - **Preset**: factory presets discovered from `presets/<engineId>/*.json`.
-  Select loads and applies them (unknown IDs ignored).
+  The cursor starts on the loaded preset. Turning the encoder previews the
+  highlighted preset on the engine once the knob has rested for about 100 ms
+  (a fast spin loads one preset, not every one it passes); push keeps it and
+  goes Home; long push goes Home and reloads the preset that was loaded on
+  entry (a factory sound that was never a file preset cannot be restored).
+  Unknown IDs in a preset are ignored.
 - **Macros** (Quick controls): the four macros (stable parameter IDs 21..24)
   with real names (FOLD/RATIO/STRIKE/DECAY etc.), a value bar and real
   value+unit. Push enters edit, rotation steps the value by 0.02 (clockwise =

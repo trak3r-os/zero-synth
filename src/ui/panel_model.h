@@ -14,6 +14,7 @@
 #include "ui/panel_settings.h"
 #include "ui/panel_telemetry.h"
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -82,6 +83,14 @@ public:
     const std::vector<std::string>& presetPaths() const { return presetPaths_; }
     bool loadPreset(unsigned int index);
     const std::string& currentPresetName() const { return presetName_; }
+    // Preset screen: turning the encoder moves the cursor and previews that preset on the engine.
+    // The load waits until the knob has been still for kPreviewSettlePolls worker polls (~100 ms), so
+    // a fast spin loads one preset, not every one it passes (the daemon hands presets to the audio
+    // thread through a two-slot buffer that must not be rewritten faster than it is consumed). Push
+    // keeps the preview and goes Home; long push returns to the preset that was loaded on entry.
+    void pollPreview();   // worker loop: counts the polls and loads when settled
+    void settlePreview(); // load a pending preview now (hosts without a worker loop)
+    static constexpr unsigned kPreviewSettlePolls = 5;
 
     // Macros: the active engine's descriptors with IDs 21..24.
     unsigned int macroCount() const { return macroIds_.size(); }
@@ -89,6 +98,12 @@ public:
     std::string macroName(unsigned int i) const;
     float macroValue(unsigned int i) const;      // normalized 0..1
     std::string macroRealText(unsigned int i) const;
+    // With a command sink an edit reaches the engine a block later, on the audio thread. Until the
+    // engine reports it (or ~1 s of polls pass without it), the confirmed value is what the panel
+    // shows, so the screen never snaps back to the old value right after a push. The panel worker
+    // calls this once per loop; it returns true when a pending value was dropped (redraw needed).
+    bool pollPending();
+    static constexpr unsigned kPendingMaxPolls = 50; // 50 polls x 20 ms worker period
 
     void handleAction(PanelAction action);
 
@@ -157,6 +172,10 @@ private:
     std::vector<std::string> engineIds_;
     std::vector<std::string> presetNames_, presetPaths_;
     std::string presetName_ = "(factory)";
+    std::string presetPath_;       // file of the preset last loaded ("" = factory sound)
+    std::string entryPresetPath_;  // presetPath_ when the Preset screen was entered
+    bool previewDirty_ = false;    // cursor moved, its preset not loaded yet
+    unsigned previewIdlePolls_ = 0;
 
     PanelScreen screen_ = PanelScreen::Home;
     int cursor_ = 0;          // row cursor within the current screen
@@ -165,6 +184,12 @@ private:
     float editEntryValue_ = 0.0f; // value at edit entry, restored on Back
 
     std::vector<ParameterId> macroIds_;
+    struct PendingMacro {
+        bool active = false;
+        float value = 0.0f;
+        unsigned polls = 0;
+    };
+    std::array<PendingMacro, 4> pending_{}; // indexed by macro id - 21
     float editValue_ = 0.0f;
     bool midiActivity_ = false;
     std::function<void(const PanelCommand&)> commandSink_;

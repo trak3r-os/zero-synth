@@ -91,6 +91,8 @@ bool PanelModel::selectEngine(const std::string& id) {
     engine_ = ownedEngine_.get();
     adopted_.store(engine_, std::memory_order_release);
     presetName_ = "(factory)";
+    presetPath_.clear();
+    previewDirty_ = false;
     screen_ = PanelScreen::Home;
     cursor_ = 0;
     editing_ = false;
@@ -106,6 +108,8 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
     engine_ = e; // non-owning
     adopted_.store(e, std::memory_order_release);
     presetName_ = "(factory)";
+    presetPath_.clear();
+    previewDirty_ = false;
     screen_ = PanelScreen::Home;
     cursor_ = 0;
     editing_ = false;
@@ -127,6 +131,7 @@ std::string PanelModel::currentEngineId() const {
 
 void PanelModel::rebuildMacros() {
     macroIds_.clear();
+    pending_ = {};
     if (!engine_) return;
     for (const auto& d : engine_->parameterDescriptors())
         if (d.id >= 21 && d.id <= 24) macroIds_.push_back(d.id);
@@ -172,8 +177,22 @@ bool PanelModel::loadPreset(unsigned int index) {
         if (!loadPresetIntoEngine(text, *engine_, err)) return false;
     }
     presetName_ = p.name;
+    presetPath_ = presetPaths_[index];
     rebuildMacros();
     return true;
+}
+
+void PanelModel::settlePreview() {
+    if (!previewDirty_) return;
+    previewDirty_ = false;
+    if (screen_ == PanelScreen::Preset && cursor_ >= 0 &&
+        static_cast<size_t>(cursor_) < presetPaths_.size() && presetPaths_[cursor_] != presetPath_)
+        loadPreset(static_cast<unsigned int>(cursor_));
+}
+
+void PanelModel::pollPreview() {
+    if (!previewDirty_) return;
+    if (++previewIdlePolls_ >= kPreviewSettlePolls) settlePreview();
 }
 
 std::string PanelModel::macroName(unsigned int i) const {
@@ -186,13 +205,30 @@ std::string PanelModel::macroName(unsigned int i) const {
 
 float PanelModel::macroValue(unsigned int i) const {
     if (!engine_ || i >= macroIds_.size()) return 0.0f;
+    const PendingMacro& pm = pending_[macroIds_[i] - 21];
+    if (pm.active) return pm.value;
     return engine_->getParameter(macroIds_[i]);
+}
+
+bool PanelModel::pollPending() {
+    bool dropped = false;
+    for (unsigned int i = 0; i < macroIds_.size(); ++i) {
+        PendingMacro& pm = pending_[macroIds_[i] - 21];
+        if (!pm.active) continue;
+        // The engine holds the value as a 7-bit CC, so "arrived" means within one CC step.
+        const bool arrived = engine_ && std::fabs(engine_->getParameter(macroIds_[i]) - pm.value) <= 1.0f / 127.0f;
+        if (arrived || ++pm.polls >= kPendingMaxPolls) {
+            pm.active = false;
+            dropped = true;
+        }
+    }
+    return dropped;
 }
 
 std::string PanelModel::macroRealText(unsigned int i) const {
     if (!engine_ || i >= macroIds_.size()) return "";
     for (const auto& d : engine_->parameterDescriptors())
-        if (d.id == macroIds_[i]) return formatReal(d, engine_->getParameter(d.id));
+        if (d.id == macroIds_[i]) return formatReal(d, macroValue(i));
     return "";
 }
 
@@ -205,9 +241,10 @@ void PanelModel::applyEditValue() {
     if (!engine_ || !editing_ || cursor_ < 0 ||
         static_cast<unsigned int>(cursor_) >= macroIds_.size())
         return;
-    if (commandSink_)
+    if (commandSink_) {
         commandSink_(PanelCommand{PanelCommand::Type::SetParam, macroIds_[cursor_], editValue_, ""});
-    else
+        pending_[macroIds_[cursor_] - 21] = PendingMacro{true, editValue_, 0};
+    } else
         engine_->setParameter(macroIds_[cursor_], editValue_);
 }
 
@@ -233,6 +270,10 @@ void PanelModel::enterHomeItem(int item) {
     case HomeItem::Preset:
         screen_ = PanelScreen::Preset;
         cursor_ = 0;
+        for (size_t i = 0; i < presetPaths_.size(); ++i) // start on the preset that is loaded
+            if (presetPaths_[i] == presetPath_) cursor_ = static_cast<int>(i);
+        entryPresetPath_ = presetPath_;
+        previewDirty_ = false;
         break;
     case HomeItem::Macros:
         screen_ = PanelScreen::Macros;
@@ -499,16 +540,28 @@ void PanelModel::handleAction(PanelAction action) {
 
     case PanelScreen::Preset:
         switch (action) {
-        case PanelAction::Up: moveCursor(-1, static_cast<int>(presetNames_.size())); break;
-        case PanelAction::Down: moveCursor(1, static_cast<int>(presetNames_.size())); break;
+        case PanelAction::Up:
+        case PanelAction::Down:
+            if (!presetNames_.empty()) {
+                moveCursor(action == PanelAction::Up ? -1 : 1, static_cast<int>(presetNames_.size()));
+                previewDirty_ = true; // loaded once the cursor rests (pollPreview / settlePreview)
+                previewIdlePolls_ = 0;
+            }
+            break;
         case PanelAction::Select:
         case PanelAction::Right:
-            loadPreset(static_cast<unsigned int>(std::max(cursor_, 0)));
+            previewDirty_ = true; // accept: make sure the highlighted preset is the loaded one
+            settlePreview();
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
         case PanelAction::Back:
         case PanelAction::Left:
+            previewDirty_ = false; // cancel: drop an unloaded preview, undo a loaded one
+            if (!entryPresetPath_.empty() && entryPresetPath_ != presetPath_) {
+                for (size_t i = 0; i < presetPaths_.size(); ++i)
+                    if (presetPaths_[i] == entryPresetPath_) loadPreset(static_cast<unsigned int>(i));
+            }
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
