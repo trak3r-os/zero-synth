@@ -2,6 +2,23 @@
 
 ## Unreleased — CPU readout, `--block`, UAC2 service, 2026-12-09
 
+- **141 new factory presets (62 -> 203), every engine covered.** New files only, no existing preset changed.
+  `presets/gfunk/` gains the portamento lead family (Worm Lead, Fat Worm, Hollow Worm, Lazy Slide, Nasal Whine,
+  Sunset Whistle) plus Sub Slide, Saw Thump, Tri Pocket and Clav Poke; `presets/ladder_mono/` gets a ladder take on the
+  same lead (Worm Whine). `sine` gets its first bank (`presets/sine/`, 6 patches). Per engine: sine 6, westcoast 6,
+  fm 8, digital 7, gfunk 10, chorus_poly 7, ladder_mono 7, layered_pcm 7, padsynth 6, analog 8, phase 7, lofi 9,
+  trio 8, noise 7, wheel 9, fm6 9, physical 6, plaits 8, drum 6. Every file lists the engine's full parameter set, so
+  loading one never inherits values from the previous patch. Voiced from the DSP code and offline level/spectrum
+  measurements on the host; not auditioned by ear and not rendered on the Pi (see `docs/DEVELOPMENT_STATUS.md`).
+
+- **Panel: Preset screen previews on encoder turn.** The highlighted preset loads once the knob has rested ~100 ms
+  (one load per spin, not one per detent); push keeps it and goes Home; long push goes Home and reloads the preset that
+  was loaded on entry. The cursor starts on the loaded preset.
+- **Panel fix: a macro value confirmed with a push no longer snaps back to the old value.** With the daemon's command
+  path the engine only receives the edit a block later, but the screen was redrawn at once from the engine's old value.
+  The model now shows the confirmed value until the engine reports it (or ~1 s passes without it). The daemon also rounds
+  the value to the nearest CC step instead of truncating it.
+
 - **OLED Home shows `CPU nn%`**: the audio thread's DSP load (render time per period, about 250 ms windows),
   published through a lock-free `AudioTelemetryChannel` and `TelemetryBridge`; `CPU --` when the reading is stale.
   Not whole-system CPU.

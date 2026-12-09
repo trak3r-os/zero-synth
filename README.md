@@ -12,8 +12,8 @@
 ![No NEON](https://img.shields.io/badge/ARMv6-no%20NEON-informational)
 ![Audio](https://img.shields.io/badge/audio-ALSA%20direct-green)
 ![Engines](https://img.shields.io/badge/engines-19-orange)
-![Presets](https://img.shields.io/badge/factory%20presets-62-orange)
-![Tests](https://img.shields.io/badge/tests-237%20cases%20%C2%B7%2031%20suites-brightgreen)
+![Presets](https://img.shields.io/badge/factory%20presets-203-orange)
+![Tests](https://img.shields.io/badge/tests-287%20cases%20%C2%B7%2036%20suites-brightgreen)
 ![Sanitizers](https://img.shields.io/badge/ASan%20%2B%20UBSan-clean-brightgreen)
 
 ![ZERO-OS OLED panel screens](docs/images/oled-sheet.png)
@@ -33,7 +33,7 @@ whole user interface.
 > Small hardware. Many sounds. Open architecture.
 
 - **19 synthesis engines** behind one Engine SDK: subtractive, FM, phase distortion, physical modelling, Plaits models, drums, pads.
-- **62 factory presets**, versioned JSON, validated against the engine id.
+- **203 factory presets**, versioned JSON, validated against the engine id.
 - **Four stable macros per engine (CC 21–24)**, so a Tracker track can sweep any engine the same way.
 - **Real-time safe audio path**: ALSA directly, preallocated buffers, a bounded MIDI event queue, no allocation or I/O in the audio thread, xruns counted and reported.
 - **Graphical OLED panel** with an encoder menu, a live audio-thread `CPU` readout and a Settings screen (brightness, auto-dim, sleep, flip, encoder direction, USB mode).
@@ -94,8 +94,8 @@ scrollable lists) through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cp
 | --- | --- |
 | **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status chip, `CPU nn%` (audio-thread DSP load, not whole-system CPU), and the menu selector |
 | **Engine** | Pick any of the registered engines |
-| **Preset** | Factory presets of the active engine |
-| **Macros** | The four engine macros with sliders; the encoder edits live |
+| **Preset** | Factory presets of the active engine. Turning previews the highlighted preset on the engine once the knob rests; push keeps it and goes Home; hold goes Home and reloads the preset loaded on entry |
+| **Macros** | The four engine macros with sliders. Push enters edit, turn changes the value, push confirms (the confirmed value stays on screen until the audio thread has applied it), hold restores the value at entry |
 | **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks, from an audio-owned telemetry snapshot |
 | **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction, audio period (64 / 128 / 256 / 512 frames), USB mode (Ethernet or audio; audio has no Ethernet and no SSH). Applied live, saved on confirm |
 
@@ -197,7 +197,7 @@ src/
 ├── ui/         panel model and view, SSD1306 framebuffer, GPIO input, settings, panel worker
 ├── link/       TRACK3R LINK protocol
 └── presets/    versioned JSON presets
-presets/        62 factory presets, one folder per engine
+presets/        203 factory presets, one folder per engine
 hardware/       3D-printable enclosure (STL) and its install notes
 tools/          zero-os-daemon, zero-render-preset, zero-panel-sim, zero-oled-shot, zero-usb-diag, ...
 tests/          unit suites registered with CTest
@@ -210,31 +210,17 @@ claim of "tested" without an executed command.
 
 ## Quality and verification
 
-| Check | Result | Where |
-| --- | --- | --- |
-| Release build and test suite | 36 suites, 285 cases pass | Linux x86_64 |
-| ASan + UBSan build and test suite | 36 suites, 285 cases pass, no reports | Linux x86_64 |
-| Native ARMv6 build, installed with `scripts/install.sh` | `v6KZ` / `VFPv2` binary, no ARMv8 instructions; audio thread `SCHED_FIFO` 20; the panel and settings tests pass on the board | Pi Zero Rev 1.3 |
-| systemd service, MIDI → engine → ALSA audio | A note sent through ALSA seq was captured from the ALSA Loopback (peak 11450/32767, no full-scale samples) | Pi Zero Rev 1.3 |
-| Daemon and unit tests built natively on the board (ALSA on), telemetry and panel tests included | 270 passed, 0 failed (no CMake or ALSA dev package on the board: generated Makefile, see the status doc) | Pi Zero Rev 1.3 |
-| MIDI-to-sound latency over the real USB audio path (UAC2 gadget, host-side clock, `sine`) | About 30 ms at 256 frames, 17 ms at 128, 10 ms at 64 (2, 2 and 1 runs); no missed notes. ALSA Loopback is not a valid bench for this | Pi Zero Rev 1.3 + Linux host |
-| 8-note chord, 20 s, USB audio path | `plaits` clean at 128 and 64; `chorus_poly` clean at 64 with 2-13 % margin on its slowest block, xruns at 128 and in one of two runs at 256 | Pi Zero Rev 1.3 |
-| Service on the UAC2 gadget: reopen when the host is not capturing, automatic `f_midi` wiring | Same process, 0 restarts, resumes playing when the host captures; USB MIDI notes reached the engine and came back as audio (peaks 0.12-0.14) | Pi Zero Rev 1.3 + Linux host |
-| Persistent USB AUDIO mode (`usb_mode=audio`) and the way back | Applied through the `zero-usb-mode` units and **kept after a power cycle** (checked from the host: AUDIO mode has no SSH); switching back with the OLED (Settings > USB MODE > ETHERNET) restored SSH | Pi Zero Rev 1.3 + Linux host |
-| Daemon CPU on the bench (`chorus_poly`, after notes) | Audio thread 8 % user, 0 % system (82-87 % system before the flush-to-zero fix) | Pi Zero Rev 1.3 |
-| OLED and encoder | Display and encoder navigation confirmed working on the bench unit by its owner | Pi Zero Rev 1.3 |
-| Standalone profile, discovery and reconnect | Unit-tested against fixtures of `/proc/asound`, sysfs and a boot config; the profile script is tested in dry-run, apply and idempotency | Host |
-
-Not covered by a physical test in this repository: the `CPU` readout on the OLED, macOS and Windows hosts, a boot without the USB host connected, a Tracker attached to the Pi Zero (either profile), the I2S DAC
-and MIDI DIN options, the enclosure fit, and the `zero_link.tmod` app on a Tracker (it builds and passes host tests only). The dated evidence and the
-open issues are in [DEVELOPMENT_STATUS](docs/DEVELOPMENT_STATUS.md).
+Simulator results are kept apart from real-hardware ones, and nothing is called "tested" without an executed command.
+The host suite is 36 suites, 287 cases; the same suites also
+run under ASan + UBSan and natively on the Pi Zero. Every check, the machine it ran on and what is still not covered by
+a physical test are in [Verification](docs/VERIFICATION.md); how to run the suites is in [Testing](docs/TESTING.md).
 
 ## Documentation
 
 [Architecture](docs/ARCHITECTURE.md) · [Engine SDK](docs/ENGINE_SDK.md) · [Porting an engine](docs/ENGINE_PORTING.md) ·
 [Preset format](docs/PRESET_FORMAT.md) · [MIDI](docs/MIDI_IMPLEMENTATION.md) · [Macros](docs/MACROS_AND_CONTROLS.md) ·
 [Panel](docs/PANEL.md) · [Pinout](docs/PINOUT.md) · [TRACK3R integration](docs/TRACK3R_INTEGRATION.md) ·
-[LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) · [User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) ·
+[LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) · [User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) · [Verification](docs/VERIFICATION.md) ·
 [Performance](docs/PERFORMANCE.md) · [Project map](docs/ROADMAP.md)
 
 ## License

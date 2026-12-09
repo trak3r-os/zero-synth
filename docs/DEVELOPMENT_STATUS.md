@@ -1,8 +1,67 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-09 (night, 3) — 141 new factory presets (62 -> 203), all 19 engines
+
+New preset files only; no engine code and no existing preset changed. Per engine: sine 6 (its first bank),
+westcoast 6, fm 8, digital 7, gfunk 10, chorus_poly 7, ladder_mono 7, layered_pcm 7, padsynth 6, analog 8, phase 7,
+lofi 9, trio 8, noise 7, wheel 9, fm6 9, physical 6, plaits 8, drum 6. `presets/gfunk/` gains the high portamento lead
+(Worm Lead: saw, glide 0.14 s, delayed vibrato) and five relatives (Fat Worm, Hollow Worm, Lazy Slide, Nasal Whine,
+Sunset Whistle), plus Sub Slide, Saw Thump, Tri Pocket and Clav Poke; `presets/ladder_mono/worm_whine.json` is the same
+idea on the ladder filter (vibrato there is CC 1 only). Every new file lists the engine's full parameter set.
+`Panel.PresetListAndLoadAppliesValues` asserted exactly 4 westcoast presets; it now asserts `>= 4`.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Files well-formed: version 1, engine id = folder, values in [0,1], unique names, full key sets | **host-tested** | static script over the 141 new files: 0 violations |
+| Every preset loads into its engine and renders finite, bounded, non-silent, DC-free audio | **host-tested** | `ctest` 36/36 suites, `zero_tests` 287 passed, 0 failed (`EngineStress`: "203 factory presets rendered"); `zero-engine-check --presets presets`: 222 renders, 0 failed. The first run failed the DC check on `phase/phase_pad` and `lofi/one_bit_octaves`; both were re-voiced and pass. |
+| The patches sound like their names | **not auditioned** | Voiced from the DSP code and from offline measurements (peak, attack/sustain/tail level, spectral centroid) on the host; nobody has listened to them. Legato renders of the leads: `samples/gfunk/*_legato.wav`, `samples/ladder_mono_worm_whine_legato.wav` (git-ignored). |
+| On the Pi Zero (CPU load, OLED preset list with 10+ entries per engine) | **not tested** | Not built or deployed on hardware. |
+
+Found while voicing, not fixed (pre-existing):
+
+- **FM6 operator ratios of 4x and above play lower than labelled.** `Fm6Engine` converts the ratio to a power-of-two
+  coarse step, but the vendored core's coarse table is linear (DX7 style). Measured with one sine operator on note 60
+  (261.6 Hz): ratio 2 -> 523 Hz (correct), ratio 4 -> 786 Hz (3x), ratio 8 -> 1044 Hz (4x). The new FM6 presets stay at
+  3.5x or below, where the mapping is exact. Fixing it would change the shipped Inharmonic Bell (5.4x).
+- **PHYSICAL `BOW` gave no sustain** in offline renders (a held STRING/MODAL note with BOW 0.6..0.7 decayed like a struck
+  one), so no bowed presets were added. `DECAY` on that engine is damping: higher is shorter.
+- **The panel lists every file in `presets/<engine>/` but refuses to load one written for another engine**, so
+  `presets/gfunk/{electric_keys,soft_chord_stab,vowel_hook}.json` (engine `fm` / `digital`) show up under G-FUNK and do
+  nothing when pushed.
+- PLAITS MODAL patches reach the engine's internal clamp (peak 0.99) at any VOLUME, as the existing Modal Bell does.
+
+## 2026-12-09 (night, 2) — Panel: Preset screen previews on turn, push accepts
+
+Turning the encoder on the Preset screen moves the cursor and, once it has rested `kPreviewSettlePolls` worker polls
+(5 x 20 ms), loads that preset; push keeps it and returns Home; long push returns Home and reloads the preset loaded on entry
+(not possible when the entry sound was the unloaded factory patch). The delay is deliberate: the panel worker drains all pending
+detents in one pass and the daemon hands presets to the audio thread through a two-slot buffer, so a load per detent could rewrite
+a slot the audio thread is still reading.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Preview after rest, push accepts + Home, long push restores, cursor starts on the loaded preset | **host-tested** | `Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome` passes. Not run against the old code. |
+| Real OLED/encoder, audible preview on the Pi | **not tested** | Daemon deployed (next table row); the knob test is pending: Preset > turn (sound changes ~0.1 s after you stop), push (Home, preset kept), and again with a long push (previous preset returns). |
+| Full host suite | **host-tested** | Release `zero_tests`: 287 passed, 0 failed (36 suites); ASan + UBSan build: 287 passed, 0 failed, no reports. The stale `size() == 4` westcoast preset-count assertion in `Panel.PresetListAndLoadAppliesValues` was relaxed to `>= 4` (the factory set grew to 203 presets). An earlier run, while preset files were still being added, also showed `EngineStress.NoDcOffsetOnDefaultPatchesAndFactoryPresets` failing on two presets; it passed on the final tree. |
+| Daemon rebuilt on the Pi and installed | **hardware (install only)** | 2026-12-09 20:16: sources synced to `~/zero-os-deploy/src-usb`, `tools/zero-os-daemon` built natively (`BUILD_EXIT=0`), old binary kept as `zero-os-daemon.prev9`, new one installed, 203 presets copied to `/opt/zero-os/share/zero-os/presets`, `zero-os.service` restarted: active, same sha256 as the built binary, panel started. The macro push and the Preset turn/push were **not** exercised by hand on the OLED and encoder. |
+
+## 2026-12-09 (night) — Panel: confirmed macro value no longer reverts on screen
+
+Reported: on the Macros screen, setting a value and pushing the encoder made the displayed value go back to the
+initial one. Cause found in the code: with the daemon's command sink the push queues CC 21..24 and the audio thread applies
+it at its next block, but the panel redrew immediately from `engine->getParameter()`, which still held the old value, and
+nothing redrew it afterwards. Fix: `PanelModel` keeps a pending value per macro until the engine reports it (within one CC
+step) or `kPendingMaxPolls` worker polls (about 1 s) pass; `PanelWorker::run` calls `pollPending()`. The daemon now rounds the
+CC value (`lround`) instead of truncating it.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Pending value held until the engine applies it; dropped after the timeout when it never does | **host-tested** | `Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath` (deferred sink like the daemon's); host `ctest` 36/36 suites, `zero_tests` 286 passed, 0 failed. I did not run the new test against the old code to see it fail. |
+| On the real OLED/encoder with the daemon | **not tested** | Daemon deployed 2026-12-09 20:16, knob not exercised. To check: Macros > push a macro > rotate > push; the bar must stay at the chosen value. |
+
 ## 2026-12-09 (late) — Settings > PERIOD (64 / 128 / 256 / 512) on the panel
 
-Uncommitted. New `PERIOD` row in Settings (`blockFrames` in `PanelSettings`, `block=N` line in `panel.conf`, written only
+New `PERIOD` row in Settings (`blockFrames` in `PanelSettings`, `block=N` line in `panel.conf`, written only
 once a value was chosen; invalid values are ignored on load). Confirming it calls the daemon through
 `PanelWorker::setSettingsListener`; the daemon ends the audio session and reopens the device with the new period
 without restarting the process (the reopen loop from the audioface/standalone profiles). At start the saved `block=`
@@ -24,7 +83,7 @@ for timing. Changing the period stops sounding notes and re-initialises the engi
 
 ## 2026-12-09 (night) — `--block N` added; block size vs latency measured on the Pi (Loopback only)
 
-Uncommitted. `zero-os-daemon --block N` (32..2048 frames, default 256) sets the audio period; the log line now
+`zero-os-daemon --block N` (32..2048 frames, default 256) sets the audio period; the log line now
 prints requested and negotiated frames; `scripts/latency-bench.sh` takes `ZERO_DAEMON_ARGS="--block 128"`.
 Built natively on the Pi (0 errors). The installed `/opt/zero-os` daemon is still the previous build (no `--block`).
 No new unit test (option parsing is exercised only by running the daemon: host `--offline --block 128` renders,
