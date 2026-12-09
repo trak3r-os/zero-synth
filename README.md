@@ -212,7 +212,7 @@ claim of "tested" without an executed command.
 
 Simulator results are kept apart from real-hardware ones, and nothing is called "tested" without an executed command.
 The host suite is 36 suites, 287 cases; the same suites also
-run under ASan + UBSan and natively on the Pi Zero. Every check, the machine it ran on and what is still not covered by
+run under ASan + UBSan and natively on the Pi Zero. The latest panel behaviour (macro edit, Preset preview) was installed on the bench board and confirmed there by its owner. Every check, the machine it ran on and what is still not covered by
 a physical test are in [Verification](docs/VERIFICATION.md); how to run the suites is in [Testing](docs/TESTING.md).
 
 ## Documentation

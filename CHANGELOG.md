@@ -13,11 +13,11 @@
 
 - **Panel: Preset screen previews on encoder turn.** The highlighted preset loads once the knob has rested ~100 ms
   (one load per spin, not one per detent); push keeps it and goes Home; long push goes Home and reloads the preset that
-  was loaded on entry. The cursor starts on the loaded preset.
+  was loaded on entry. The cursor starts on the loaded preset. Confirmed working on the bench board by its owner.
 - **Panel fix: a macro value confirmed with a push no longer snaps back to the old value.** With the daemon's command
   path the engine only receives the edit a block later, but the screen was redrawn at once from the engine's old value.
   The model now shows the confirmed value until the engine reports it (or ~1 s passes without it). The daemon also rounds
-  the value to the nearest CC step instead of truncating it.
+  the value to the nearest CC step instead of truncating it. Confirmed working on the bench board by its owner.
 
 - **OLED Home shows `CPU nn%`**: the audio thread's DSP load (render time per period, about 250 ms windows),
   published through a lock-free `AudioTelemetryChannel` and `TelemetryBridge`; `CPU --` when the reading is stale.

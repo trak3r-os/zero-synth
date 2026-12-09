@@ -21,7 +21,7 @@ on; a host (simulator) result is never a hardware result. Dated evidence, comman
 | OLED and encoder | Display and encoder navigation confirmed working on the bench unit by its owner | Pi Zero Rev 1.3 |
 | Standalone profile, discovery and reconnect | Unit-tested against fixtures of `/proc/asound`, sysfs and a boot config; the profile script is tested in dry-run, apply and idempotency | Host |
 
-| Panel: macro value kept after a push, Preset screen previews on turn | Host test (`Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath`, `Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome`). The daemon was rebuilt on the board and the service restarted with it (same binary hash); the knob and OLED were **not** exercised by hand yet | Host; Pi Zero Rev 1.3 (install only) |
+| Panel: macro value kept after a push, Preset screen previews on turn | Host test (`Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath`, `Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome`). The daemon was rebuilt on the board and the service restarted with it (same binary hash); the owner then confirmed on the OLED and encoder that both fixes work (owner report, not a command run in the session) | Host; Pi Zero Rev 1.3 |
 
 ## Not covered
 

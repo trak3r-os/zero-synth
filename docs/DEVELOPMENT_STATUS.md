@@ -41,9 +41,9 @@ a slot the audio thread is still reading.
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Preview after rest, push accepts + Home, long push restores, cursor starts on the loaded preset | **host-tested** | `Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome` passes. Not run against the old code. |
-| Real OLED/encoder, audible preview on the Pi | **not tested** | Daemon deployed (next table row); the knob test is pending: Preset > turn (sound changes ~0.1 s after you stop), push (Home, preset kept), and again with a long push (previous preset returns). |
+| Real OLED/encoder, audible preview on the Pi | **hardware (owner-confirmed)** | 2026-12-09, after the 20:16 install: the project owner reported that Preset turn-to-preview and push-to-accept work on the bench board. Reported by the owner, not measured by a command in this session; the long-push cancel was not itemised in the report. |
 | Full host suite | **host-tested** | Release `zero_tests`: 287 passed, 0 failed (36 suites); ASan + UBSan build: 287 passed, 0 failed, no reports. The stale `size() == 4` westcoast preset-count assertion in `Panel.PresetListAndLoadAppliesValues` was relaxed to `>= 4` (the factory set grew to 203 presets). An earlier run, while preset files were still being added, also showed `EngineStress.NoDcOffsetOnDefaultPatchesAndFactoryPresets` failing on two presets; it passed on the final tree. |
-| Daemon rebuilt on the Pi and installed | **hardware (install only)** | 2026-12-09 20:16: sources synced to `~/zero-os-deploy/src-usb`, `tools/zero-os-daemon` built natively (`BUILD_EXIT=0`), old binary kept as `zero-os-daemon.prev9`, new one installed, 203 presets copied to `/opt/zero-os/share/zero-os/presets`, `zero-os.service` restarted: active, same sha256 as the built binary, panel started. The macro push and the Preset turn/push were **not** exercised by hand on the OLED and encoder. |
+| Daemon rebuilt on the Pi and installed | **hardware** | 2026-12-09 20:16: sources synced to `~/zero-os-deploy/src-usb`, `tools/zero-os-daemon` built natively (`BUILD_EXIT=0`), old binary kept as `zero-os-daemon.prev9`, new one installed, 203 presets copied to `/opt/zero-os/share/zero-os/presets`, `zero-os.service` restarted: active, same sha256 as the built binary, panel started. The owner then exercised the macro push and the Preset turn/push on the OLED and encoder and confirmed both fixes (owner report, see the two rows above). |
 
 ## 2026-12-09 (night) — Panel: confirmed macro value no longer reverts on screen
 
@@ -57,7 +57,7 @@ CC value (`lround`) instead of truncating it.
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Pending value held until the engine applies it; dropped after the timeout when it never does | **host-tested** | `Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath` (deferred sink like the daemon's); host `ctest` 36/36 suites, `zero_tests` 286 passed, 0 failed. I did not run the new test against the old code to see it fail. |
-| On the real OLED/encoder with the daemon | **not tested** | Daemon deployed 2026-12-09 20:16, knob not exercised. To check: Macros > push a macro > rotate > push; the bar must stay at the chosen value. |
+| On the real OLED/encoder with the daemon | **hardware (owner-confirmed)** | After the 2026-12-09 20:16 install the project owner reported the macro value now stays after a push on the bench board (owner report, not a command run here). Check used: Macros > push a macro > rotate > push; the bar must stay at the chosen value. |
 
 ## 2026-12-09 (late) — Settings > PERIOD (64 / 128 / 256 / 512) on the panel
 
