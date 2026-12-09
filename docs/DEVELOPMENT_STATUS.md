@@ -1,5 +1,43 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-09 (night) — `--block N` added; block size vs latency measured on the Pi (Loopback only)
+
+Uncommitted. `zero-os-daemon --block N` (32..2048 frames, default 256) sets the audio period; the log line now
+prints requested and negotiated frames; `scripts/latency-bench.sh` takes `ZERO_DAEMON_ARGS="--block 128"`.
+Built natively on the Pi (0 errors). The installed `/opt/zero-os` daemon is still the previous build (no `--block`).
+No new unit test (option parsing is exercised only by running the daemon: host `--offline --block 128` renders,
+`--block 8` is rejected).
+
+All below is **real hardware (Pi Zero), ALSA Loopback subdevice 3, SCHED_FIFO 20, engine `sine`**, 4 runs each,
+40 notes per run, median latency per run:
+
+| Block | Run medians (ms) | Daemon xruns | Daemon frames in 10 s of wall clock (should be about 441000) |
+| --- | --- | --- | --- |
+| 256 | 40.6, 19.7, 19.3, 40.6 | 0 | 439552 |
+| 128 | 19.3, 40.2, 39.8, 19.3 | 0 | 184960 (42 %) |
+| 64 | 39.5, 19.2, 39.5, 39.4 | 0 | 56960 (13 %) |
+
+What this shows, and what it does not:
+
+- **Block size did not change the 19 ms / 40 ms pattern.** It stays bimodal per run at 256, 128 and 64.
+- **The Loopback clock does not run in real time with periods below 256 on this board.** At 128 and 64 the daemon
+  wrote only 42 % and 13 % of the frames a real-time device would take, with no xruns reported (the device itself
+  was slow, so the writer simply blocked). Therefore the 128 and 64 latency numbers say nothing about real latency
+  and **latency at small blocks is NOT measured**. The cause of the slow Loopback clock was not investigated.
+- The Loopback result also casts doubt on whether the 19/40 ms pattern is a property of the daemon at all; that is a
+  hypothesis, not a finding. Settling it needs a real clock: the USB audio gadget (UAC2) with the host capturing.
+- Chord load (8 notes, 10 s, via Loopback): plaits 0 xruns at 256/128/64; chorus_poly 0 xruns at 128/64 and capture-side
+  xruns=109 at 256 once. These runs are also Loopback-paced, so at 128/64 they ran slower than real time: not a
+  valid margin test.
+- Device-independent DSP cost, `--offline` smoke render of 10 s of audio, wall time on the Pi (includes startup and
+  WAV write): sine 0.95-1.0 s, plaits 5.4 s, chorus_poly 8.0-8.2 s, the same at every block size. So the average
+  DSP cost does not grow with smaller blocks, but chorus_poly already uses about 80 % of the core on average
+  in this phrase, and the worst-case block at a 64-frame budget (1.45 ms) was not measured.
+
+Pending physical test: switch the board to USB audio mode (`scripts/usb-mode.sh audio`, drops the Ethernet link; needs
+the dead-man timer), run the daemon on the UAC2 gadget PCM with `--block 128`, capture on the host and read the
+daemon's xruns and late blocks, then compare with 256.
+
 ## 2026-12-09 (evening) — CPU readout on the Home screen (audio-thread DSP load)
 
 Committed as `cd1df83`. Installed on the Pi on 2026-12-09 16:22 (only `/opt/zero-os/bin/zero-os-daemon` replaced;

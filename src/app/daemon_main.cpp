@@ -20,7 +20,7 @@
 // Usage: zero-os-daemon [--engine <id>] [--preset <file.json>] [--seconds N]
 //                       [--out <file.wav>] [--pcm <alsa-device>] [--midi-channel N]
 //                       [--config <zero-os.conf>] [--profile audioface|standalone]
-//                       [--panel] [--no-link] [--offline | --require-alsa]
+//                       [--block N] [--panel] [--no-link] [--offline | --require-alsa]
 // --panel runs the local OLED panel (GPIO4/14/17 encoder+key, I2C-1 SSD1306
 // 0x3C) on its own worker thread, off the audio path. Skipped silently on
 // hosts without GPIO/I2C.
@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
     bool useLink = true;
     std::string configPath = "/etc/zero-os/zero-os.conf";
     std::string profileOverride;
+    unsigned int blockFrames = 256; // --block: audio period in frames
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -107,6 +108,16 @@ int main(int argc, char** argv) {
         else if (a == "--midi-channel" && i + 1 < argc) midiChannel = std::atoi(next().c_str());
         else if (a == "--config" && i + 1 < argc) configPath = next();
         else if (a == "--profile" && i + 1 < argc) profileOverride = next();
+        else if (a == "--block" && i + 1 < argc) {
+            // Smaller period = lower latency but less time per block; the
+            // ALSA device may still negotiate a different value.
+            const long v = std::atol(next().c_str());
+            if (v < 32 || v > 2048) {
+                std::fprintf(stderr, "--block must be between 32 and 2048 frames\n");
+                return 1;
+            }
+            blockFrames = static_cast<unsigned int>(v);
+        }
         else if (a == "--panel") usePanel = true;
         else if (a == "--offline") offline = true;
         else if (a == "--require-alsa") requireAlsa = true;
@@ -114,7 +125,7 @@ int main(int argc, char** argv) {
         else if (a == "--help") {
             std::printf("zero-os-daemon [--engine id] [--preset file.json] [--seconds N] [--out file.wav] "
                         "[--pcm alsa-device] [--midi-channel N] [--config zero-os.conf] "
-                        "[--profile audioface|standalone] [--panel] [--no-link] "
+                        "[--profile audioface|standalone] [--block frames] [--panel] [--no-link] "
                         "[--offline | --require-alsa]\n");
             return 0;
         } else {
@@ -158,7 +169,7 @@ int main(int argc, char** argv) {
                 engine->info().version.c_str(), engine->info().maxVoices);
 
     const double sampleRate = 44100.0; // Tracker UAC2 negotiates 44.1 kHz
-    const unsigned int block = 256;
+    const unsigned int block = blockFrames;
     if (!engine->initialize(sampleRate, block)) {
         std::fprintf(stderr, "[zero-os] engine failed to initialize at %.0f Hz\n", sampleRate);
         return 1;
@@ -269,8 +280,8 @@ int main(int argc, char** argv) {
             midi.close();
             return true;
         }
-        std::printf("[zero-os] ALSA MIDI + audio running on '%s' (44.1 kHz, %u frames)\n",
-                    pcmName.c_str(), block);
+        std::printf("[zero-os] ALSA MIDI + audio running on '%s' (44.1 kHz, %u frames requested, %u negotiated)\n",
+                    pcmName.c_str(), block, audio.periodFrames());
         // Bounded queue between the MIDI polling thread and the audio worker.
         // The audio thread owns the live engine and applies events at block
         // boundaries via the backend's block hook. The drain buffer is

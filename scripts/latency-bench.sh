@@ -8,7 +8,7 @@
 #   rt     run as root so the daemon's SCHED_FIFO request succeeds (sudo scripts/latency-bench.sh rt ...)
 #   nonrt  run as an ordinary user (RLIMIT_RTPRIO 0): the daemon falls back to normal scheduling
 #
-# Environment: ZERO_DAEMON (default /opt/zero-os/bin/zero-os-daemon), ZERO_LATENCY_PROBE (default
+# Environment: ZERO_DAEMON_ARGS (extra daemon options, e.g. "--block 128"), ZERO_DAEMON (default /opt/zero-os/bin/zero-os-daemon), ZERO_LATENCY_PROBE (default
 # next to the daemon), ZERO_WORKDIR (default /opt/zero-os/share/zero-os, where `presets` lives),
 # ZERO_LOOPBACK_SUBDEV (default 3; must be closed: the live service normally uses subdevice 0).
 #
@@ -35,7 +35,8 @@ fi
 [[ -d "$WORKDIR" ]] && cd "$WORKDIR"
 
 LOG="$(mktemp /tmp/zero-latency-bench.XXXXXX)"
-"$DAEMON" --engine "$ENGINE" --pcm "$PCM" --require-alsa --no-link > "$LOG" 2>&1 &
+# shellcheck disable=SC2086  # ZERO_DAEMON_ARGS is intentionally word-split (e.g. "--block 128")
+"$DAEMON" --engine "$ENGINE" --pcm "$PCM" --require-alsa --no-link ${ZERO_DAEMON_ARGS:-} > "$LOG" 2>&1 &
 DPID=$!
 trap 'kill -TERM $DPID 2>/dev/null || true; rm -f "$LOG"' EXIT
 sleep 4

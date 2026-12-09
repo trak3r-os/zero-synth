@@ -31,6 +31,8 @@ public:
 
     // True when run() obtained SCHED_FIFO for the audio thread.
     bool realtimeScheduling() const { return realtime_; }
+    // Period (frames per block) the device actually accepted; 0 before open.
+    unsigned int periodFrames() const { return bufferFrames_; }
     const AudioBackendStats& stats() const override { return stats_; }
     bool readTelemetry(AudioTelemetrySnapshot& out) const override {
         out = telemetry_.read();
