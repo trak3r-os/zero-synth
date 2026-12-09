@@ -28,7 +28,8 @@ scripts/render-demo.sh demo.wav 4 sine
 6. Test: `scripts/test.sh`
 7. Install the service, tools and factory presets with
    `sudo scripts/install.sh`. The service runs as `zero-os` and uses
-   `/etc/zero-os/zero-os.env` for `ZERO_PCM` and `ZERO_ENGINE`; the USB
+   `/etc/zero-os/zero-os.env` for `ZERO_PCM`, `ZERO_ENGINE` and `ZERO_BLOCK` (audio
+   period in frames, default 256); the USB
    profile comes from `/etc/zero-os/zero-os.conf`.
 8. Choose the USB profile (both need a reboot afterwards):
    - **Audioface (default, `profile=audioface`)**: connect the Pi Zero and
@@ -48,7 +49,8 @@ scripts/render-demo.sh demo.wav 4 sine
    devices, Tracker PCM/MIDI detection and under-voltage flags.
 9. For a bench test over the Pi Zero's USB Ethernet management link,
    load `snd-aloop` and set `ZERO_PCM=hw:CARD=Loopback,DEV=0` in the
-   environment file. Capture from `hw:CARD=Loopback,DEV=1`. Switch the PCM
+   environment file, and `ZERO_BLOCK=256` (Loopback does not run in real time
+   with smaller periods). Capture from `hw:CARD=Loopback,DEV=1`. Switch the PCM
    back to the UAC2 device when testing audio return through Audioface.
 10. For a connected OLED and encoder, run `sudo scripts/setup-hardware.sh`
     and follow the panel wiring instructions for the chosen revision.

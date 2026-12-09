@@ -64,6 +64,39 @@ Probe period 64 frames (1.45 ms granularity), 40 notes per run:
 - 128 and 64 were run with a build from `build-usb` that is NOT installed in `/opt/zero-os`; the live service still
   uses the previous binary and 256 frames.
 
+### Worst block time and xruns by engine and block (UAC2 path, 8-note chord, 20 s, board with its own CPU)
+
+**Real hardware**, same setup, 2026-12-09 ~18:05-18:20. The daemon's final line now also prints `worst_block_ms` (slowest
+`engine->process()` call) and `budget_ms` (period length). `xruns=1` is the idle baseline (see above), so read it as 0.
+The live service was stopped for the repeated runs (it also runs `chorus_poly` and competes for the single core).
+
+| Engine | Block | Budget (ms) | Worst block (ms) | Daemon xruns, one entry per run |
+| --- | --- | --- | --- | --- |
+| plaits | 128 | 2.90 | 2.05 | 1 |
+| plaits | 64 | 1.45 | 1.15 - 1.31 | 1, 1 |
+| chorus_poly | 256 | 5.80 | 7.81 / 5.74 | 138, 1 |
+| chorus_poly | 128 | 2.90 | 4.14 - 5.25 (one run 53.9) | 2242 (live service also running), 379, 333, 436, 418, 1 (one earlier run, live service running) |
+| chorus_poly | 64 | 1.45 | 1.26 - 1.42 | 1, 1, 1, 1 |
+
+- **`chorus_poly` with 8 simultaneous notes is at the limit of the Pi Zero at every block size**: its slowest block is
+  between 87 % and 135 % of the budget. At 128 it produced hundreds of xruns in 6 of 7 runs; at 256 in 1 of 2;
+  at 64 it stayed clean in all 4 runs but with only about 2-13 % margin on the worst block.
+- The pattern across block sizes is **not monotonic and the cause was not found** (64 clean, 128 dirty, 256 mixed). A
+  per-block cost that depends on the block size (cache working set) is a guess, not tested.
+- `plaits` (8 notes) is clean at 128 and 64 with 30-60 % of the budget unused on the worst block.
+- So **128 is not safe for every engine**; sine and plaits passed, chorus_poly did not. Only these three engines were
+  tried and only with a chord of 8 notes at once.
+
+### Service on the board set to 128 frames (2026-12-09 ~18:19)
+
+Done on the Pi only: `/opt/zero-os/bin/zero-os-daemon` replaced by the build with `--block` and `worst_block_ms`
+(previous binary: `zero-os-daemon.prev6`), `ZERO_BLOCK=128` added to `/etc/zero-os/zero-os.env`, and
+`--block ${ZERO_BLOCK}` added to `/etc/systemd/system/zero-os.service.d/panel.conf` (backups `*.bak.<epoch>` next to
+both). The service is active, SCHED_FIFO 20, `NRestarts=0`. **It still plays on the Loopback PCM**, which does not
+keep real time at 128: `hw_ptr` advanced 95602 frames in 5 s (43 % of real time). So this board's service is a
+bench instance; its engine is `chorus_poly`, the one that did not pass at 128. The repo's `systemd/zero-os.service`
+only gained the `ZERO_BLOCK` hook with default **256** (unchanged behaviour); `docs/INSTALLATION.md` documents it.
+
 Reproduce: `tools/latency_probe.cpp` on the host (needs ALSA headers; here borrowed from the Pi toolchain and linked
 against the runtime `libasound.so.2`): `probe --dest <host MIDI client:port of the board> --cap hw:CARD=Synth,DEV=0
 --mode latency --count 40 --warmup 12`, started before the daemon so the gadget is streaming.

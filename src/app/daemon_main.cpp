@@ -391,8 +391,10 @@ int main(int argc, char** argv) {
         // into a disconnected Tracker. Safe here — the audio thread is joined.
         engine->reset();
         const AudioBackendStats& st = audio.stats();
-        std::printf("[zero-os] audio stopped: frames=%lu xruns=%lu clips=%u peak=%.3f\n",
-                    st.framesRendered, st.xruns, st.clipCount, st.peakLevel);
+        std::printf("[zero-os] audio stopped: frames=%lu xruns=%lu clips=%u peak=%.3f "
+                    "worst_block_ms=%.2f budget_ms=%.2f\n",
+                    st.framesRendered, st.xruns, st.clipCount, st.peakLevel,
+                    st.maxBlockSeconds * 1000.0, audio.periodFrames() * 1000.0 / sampleRate);
         if (presetErrors.load() > 0)
             std::fprintf(stderr, "[zero-os] panel preset commands rejected: %u\n",
                          presetErrors.load());

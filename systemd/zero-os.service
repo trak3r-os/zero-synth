@@ -22,8 +22,13 @@ Type=simple
 EnvironmentFile=-/etc/zero-os/zero-os.env
 Environment=ZERO_PCM=hw:CARD=UAC2Gadget,DEV=0
 Environment=ZERO_ENGINE=westcoast
+# Audio period in frames; smaller = lower latency (measured on the real UAC2 path with
+# `sine`: about 30 / 17 / 10 ms at 256 / 128 / 64). Override in /etc/zero-os/zero-os.env.
+# Not every engine keeps up at 128: see docs/DEVELOPMENT_STATUS.md (chorus_poly, 8 notes).
+# ALSA Loopback cannot pace periods below 256 in real time.
+Environment=ZERO_BLOCK=256
 WorkingDirectory=/opt/zero-os/share/zero-os
-ExecStart=/opt/zero-os/bin/zero-os-daemon --engine ${ZERO_ENGINE} --config /etc/zero-os/zero-os.conf --require-alsa
+ExecStart=/opt/zero-os/bin/zero-os-daemon --engine ${ZERO_ENGINE} --block ${ZERO_BLOCK} --config /etc/zero-os/zero-os.conf --require-alsa
 Restart=always
 RestartSec=2
 # Minimal privileges: dedicated user, no root needed for ALSA/seq access
