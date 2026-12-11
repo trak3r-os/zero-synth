@@ -90,6 +90,7 @@ bool PanelModel::selectEngine(const std::string& id) {
     ownedEngine_ = std::move(e);
     engine_ = ownedEngine_.get();
     adopted_.store(engine_, std::memory_order_release);
+    pendingEngineId_.clear();
     presetName_ = "(factory)";
     presetPath_.clear();
     previewDirty_ = false;
@@ -107,6 +108,7 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
     ownedEngine_.reset();
     engine_ = e; // non-owning
     adopted_.store(e, std::memory_order_release);
+    pendingEngineId_.clear();
     presetName_ = "(factory)";
     presetPath_.clear();
     previewDirty_ = false;
@@ -119,8 +121,13 @@ void PanelModel::adoptExternalEngine(SynthEngine* e) {
 }
 
 bool PanelModel::applyPostedEngine() {
+    bool changed = false;
+    if (engineRequestFailed_.exchange(false, std::memory_order_acquire) && !pendingEngineId_.empty()) {
+        pendingEngineId_.clear(); // the host kept the engine that is playing
+        changed = true;
+    }
     SynthEngine* e = postedEngine_.exchange(nullptr, std::memory_order_acquire);
-    if (!e) return false;
+    if (!e) return changed;
     adoptExternalEngine(e);
     return true;
 }
@@ -172,7 +179,7 @@ bool PanelModel::loadPreset(unsigned int index) {
     if (commandSink_) {
         // Hosts running an audio worker route the write through the same
         // command path as MIDI; the sink applies it on the audio thread.
-        commandSink_(PanelCommand{PanelCommand::Type::LoadPreset, 0, 0.0f, text});
+        commandSink_(PanelCommand{PanelCommand::Type::LoadPreset, 0, 0.0f, text, ""});
     } else {
         if (!loadPresetIntoEngine(text, *engine_, err)) return false;
     }
@@ -242,7 +249,7 @@ void PanelModel::applyEditValue() {
         static_cast<unsigned int>(cursor_) >= macroIds_.size())
         return;
     if (commandSink_) {
-        commandSink_(PanelCommand{PanelCommand::Type::SetParam, macroIds_[cursor_], editValue_, ""});
+        commandSink_(PanelCommand{PanelCommand::Type::SetParam, macroIds_[cursor_], editValue_, "", ""});
         pending_[macroIds_[cursor_] - 21] = PendingMacro{true, editValue_, 0};
     } else
         engine_->setParameter(macroIds_[cursor_], editValue_);
@@ -524,8 +531,19 @@ void PanelModel::handleAction(PanelAction action) {
         case PanelAction::Down: moveCursor(1, static_cast<int>(engineIds_.size())); break;
         case PanelAction::Select:
         case PanelAction::Right:
-            if (cursor_ >= 0 && static_cast<size_t>(cursor_) < engineIds_.size())
-                selectEngine(engineIds_[cursor_]);
+            if (cursor_ >= 0 && static_cast<size_t>(cursor_) < engineIds_.size()) {
+                const std::string& id = engineIds_[cursor_];
+                if (commandSink_) {
+                    // The host switches the engine the audio thread renders and
+                    // posts it back; until then the panel stays on the live one.
+                    if (id != currentEngineId() || !pendingEngineId_.empty()) {
+                        pendingEngineId_ = id == currentEngineId() ? std::string() : id;
+                        commandSink_(PanelCommand{PanelCommand::Type::SelectEngine, 0, 0.0f, "", id});
+                    }
+                } else {
+                    selectEngine(id);
+                }
+            }
             screen_ = PanelScreen::Home;
             cursor_ = 0;
             break;
@@ -605,7 +623,10 @@ std::vector<std::string> PanelModel::renderLines() const {
     switch (screen_) {
     case PanelScreen::Home:
         put(0, "ZERO-OS");
-        put(1, "ENG " + (engine_ ? engine_->info().name : "-"));
+        if (!pendingEngineId_.empty())
+            put(1, "ENG >" + pendingEngineId_); // requested, the daemon has not switched yet
+        else
+            put(1, "ENG " + (engine_ ? engine_->info().name : "-"));
         put(2, "PRS " + presetName_);
         if (telemetry_.valid) {
             put(3, "voices " + std::to_string(telemetry_.voicesActive) + "/" +

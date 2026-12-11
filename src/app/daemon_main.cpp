@@ -1,8 +1,9 @@
 // ZERO-OS — daemon entry point (zero-os-daemon).
 // Owns the active engine from the registry. MIDI (ALSA sequencer when
 // available) drives it; audio goes to ALSA when available, otherwise an
-// offline smoke render. Engine switching happens between blocks, never in
-// the audio path. CC 21..24 map to the active engine's four macros
+// offline smoke render. Engine switching (panel ENGINE screen or a TRACK3R
+// LINK restore) is prepared on the control thread and only switched to at a
+// block boundary; the old engine is freed on the control thread. CC 21..24 map to the active engine's four macros
 // (stable parameter IDs 21..24), CC 7 to its VOLUME descriptor.
 //
 // Profiles (see docs/USB_HOST.md / docs/USB_GADGET.md):
@@ -29,6 +30,7 @@
 #include "audio/offline_backend.h"
 #include "core/app_config.h"
 #include "core/engine_registry.h"
+#include "core/engine_switcher.h"
 #include "core/midi_event_queue.h"
 #include "link/track3r_link.h"
 #include "midi/alsa_midi_backend.h"
@@ -50,6 +52,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -85,10 +88,15 @@ volatile std::sig_atomic_t g_stopFlag = 0;
 void onStopSignal(int) { g_stopFlag = 1; }
 
 // Sleep in small slices so SIGINT/SIGTERM stay responsive during backoff.
-[[maybe_unused]] void interruptibleSleep(std::chrono::milliseconds total) {
+// `idle` (optional) runs every slice: control-thread work that must not wait
+// for the next audio session (a panel engine switch).
+[[maybe_unused]] void interruptibleSleep(std::chrono::milliseconds total,
+                                         const std::function<void()>& idle = {}) {
     auto deadline = std::chrono::steady_clock::now() + total;
-    while (!g_stopFlag && std::chrono::steady_clock::now() < deadline)
+    while (!g_stopFlag && std::chrono::steady_clock::now() < deadline) {
+        if (idle) idle();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 }
 
 } // namespace
@@ -218,6 +226,10 @@ int main(int argc, char** argv) {
     std::array<std::string, 2> presetSlots;
     std::atomic<unsigned int> presetHead{0};
     std::atomic<unsigned int> presetErrors{0};
+    // Engine switches chosen on the panel: requested from the panel thread,
+    // prepared on the control thread, switched to by the audio thread.
+    EngineSwitcher engineSwitcher(EngineRegistry::instance());
+    engineSwitcher.setFormat(sampleRate, block);
 
     // Local panel (optional, own worker thread; skipped when no GPIO/I2C).
     ui::PanelModel panel(EngineRegistry::instance(), "presets");
@@ -231,6 +243,8 @@ int main(int argc, char** argv) {
                                  static_cast<std::uint8_t>(cmd.param),
                                  static_cast<std::uint8_t>(std::lround(std::clamp(cmd.value, 0.0f, 1.0f) * 127.0f)),
                                  0, 0, {}});
+        } else if (cmd.type == ui::PanelCommand::Type::SelectEngine) {
+            engineSwitcher.request(cmd.engineId); // never creates an engine on the panel thread
         } else {
             unsigned int h = presetHead.load(std::memory_order_acquire);
             presetSlots[1 - h] = cmd.presetText; // write the unpublished slot
@@ -271,9 +285,49 @@ int main(int argc, char** argv) {
                 return true;
             });
     }
-    // Engines swapped out by a LINK restore, kept until the panel thread no
-    // longer references them (see reapEngines). Control thread only.
+    // Engines swapped out (panel switch or LINK restore), kept until the panel
+    // thread no longer references them (see reapEngines). Control thread only.
     std::vector<std::unique_ptr<SynthEngine>> zombies;
+    // Control thread: `next` is now the live engine (the audio thread renders it,
+    // or no audio thread runs). Retire the old one and move the panel over.
+    auto installLive = [&](std::unique_ptr<SynthEngine> next) {
+        zombies.push_back(std::move(engine));
+        engine = std::move(next);
+        if (panelWorker) panel.postEngine(engine.get());
+        else panel.adoptExternalEngine(engine.get());
+    };
+    // An engine can be deleted once the panel thread runs on the live one.
+    auto reapEngines = [&] {
+        if (!zombies.empty() && (!panelWorker || panel.adoptedEngine() == engine.get()))
+            zombies.clear();
+    };
+    // Control thread: prepare an engine chosen on the panel (create + initialize,
+    // off the audio thread). Returns true when one was staged.
+    auto preparePanelEngine = [&] {
+        std::string failedId;
+        switch (engineSwitcher.prepare(&failedId)) {
+        case EngineSwitcher::Prepared::Staged: return true;
+        case EngineSwitcher::Prepared::Failed:
+            std::fprintf(stderr, "[zero-os] panel engine switch failed: '%s' could not be created\n",
+                         failedId.c_str());
+            panel.postEngineRequestFailed();
+            return false;
+        case EngineSwitcher::Prepared::Nothing: break;
+        }
+        return false;
+    };
+    // No audio thread runs (between sessions, waiting for the host): the
+    // control thread switches the engine itself. The next session's
+    // openDevice() initializes it for the negotiated format.
+    auto switchWhileStopped = [&] {
+        preparePanelEngine();
+        if (engineSwitcher.take()) {
+            installLive(engineSwitcher.collect());
+            std::printf("[zero-os] panel engine switch applied (no audio running): engine %s\n",
+                        engine->info().id.c_str());
+        }
+        reapEngines();
+    };
 
     // One full audio+MIDI session on an already-resolved PCM. Runs the audio
     // worker and the control poll loop until the device fails or a stop is
@@ -283,6 +337,7 @@ int main(int argc, char** argv) {
     bool sessionStreamed = false;
     auto runSession = [&](const std::string& pcmName,
                           const std::optional<usb::TrackerMidiInfo>& trackerMidi) -> bool {
+        switchWhileStopped(); // a switch chosen while no session ran
         if (!midi.open()) return true;
         // Standalone: wire the Tracker's sequencer ports to ours.
         if (trackerMidi && trackerMidi->found) {
@@ -313,10 +368,17 @@ int main(int argc, char** argv) {
         // allocates.
         // Engine ownership: the control thread owns every engine (`engine` is
         // the live one); the audio thread works on the raw pointer `active`
-        // and switches it only through LinkSession::applyStaged(), then
-        // reports the swap. The control thread takes ownership of the new
-        // engine and retires the old one only after the panel let go of it.
+        // and switches it only through EngineSwitcher::take() (panel) or
+        // LinkSession::applyStaged() (LINK), then reports the swap. The
+        // control thread takes ownership of the new engine and retires the
+        // old one only after the panel let go of it. One swap is in flight at
+        // a time: the audio thread does not switch again until the control
+        // thread collected the previous switch, so `engine` is never wrong.
         SynthEngine* active = engine.get();
+        std::atomic<bool> linkSwapUncollected{false};
+        // Prepared engines must match what the device negotiated: process()
+        // is called with periodFrames() frames per block.
+        engineSwitcher.setFormat(audio.sampleRate(), audio.periodFrames());
         ParameterId volId = findVolumeParamId(*active);
         std::vector<MidiEvent> blockEvents;
         blockEvents.reserve(64);
@@ -325,7 +387,8 @@ int main(int argc, char** argv) {
         // staged restores are applied here at the render boundary and acked
         // after the swap; snapshot reads are answered from values the audio
         // thread copies here (never read from the control thread).
-        link::LinkSession linkSession(EngineRegistry::instance(), "zero-os-pizero", sampleRate, block);
+        link::LinkSession linkSession(EngineRegistry::instance(), "zero-os-pizero", audio.sampleRate(),
+                                      audio.periodFrames());
         linkSession.setCurrentEngine(engine->info().id);
         audio.setBlockHook([&] {
             if (queue.overflowed()) {
@@ -341,15 +404,28 @@ int main(int argc, char** argv) {
                 if (!loadPresetIntoEngine(presetSlots[h], *active, err)) ++presetErrors;
                 lastPresetHead = h;
             }
+            // Engine chosen on the panel: prepared on the control thread,
+            // switched to here; the control thread takes it over and frees
+            // the old one. take() waits while its previous switch is uncollected.
+            if (!linkSwapUncollected.load(std::memory_order_acquire)) {
+                if (SynthEngine* next = engineSwitcher.take()) {
+                    active = next;
+                    audio.setEngine(active);
+                    volId = findVolumeParamId(*active);
+                }
+            }
             // TRACK3R LINK at the render boundary: answer a snapshot request,
-            // then apply a staged restore (a prepared engine is only switched
-            // to here; the control thread takes it over and frees the old one).
+            // then apply a staged restore (same handoff as above). Held back
+            // while a switch waits to be collected.
             linkSession.serviceSnapshot(*active);
-            SynthEngine* next = nullptr;
-            if (linkSession.applyStaged(*active, next) && next) {
-                active = next;
-                audio.setEngine(active);
-                volId = findVolumeParamId(*active);
+            if (!linkSwapUncollected.load(std::memory_order_acquire) && !engineSwitcher.uncollected()) {
+                SynthEngine* next = nullptr;
+                if (linkSession.applyStaged(*active, next) && next) {
+                    active = next;
+                    audio.setEngine(active);
+                    volId = findVolumeParamId(*active);
+                    linkSwapUncollected.store(true, std::memory_order_release);
+                }
             }
             blockEvents.clear();
             queue.drain(blockEvents, 64); // bounded drain into preallocated storage
@@ -366,18 +442,20 @@ int main(int argc, char** argv) {
             std::vector<std::vector<std::uint8_t>> replies;
             std::unique_ptr<SynthEngine> newLive;
             if (linkSession.collectApplied(newLive, replies) && newLive) {
-                zombies.push_back(std::move(engine)); // the audio thread already left it
-                engine = std::move(newLive);
-                if (panelWorker) panel.postEngine(engine.get());
-                else panel.adoptExternalEngine(engine.get());
+                installLive(std::move(newLive)); // the audio thread already left the old one
+                linkSwapUncollected.store(false, std::memory_order_release);
                 std::printf("[zero-os] LINK restore applied: engine %s\n", engine->info().id.c_str());
             }
             for (auto& r : replies) midi.sendSysEx(r);
         };
-        // An engine can be deleted once the panel thread runs on the live one.
-        auto reapEngines = [&] {
-            if (!zombies.empty() && (!panelWorker || panel.adoptedEngine() == engine.get()))
-                zombies.clear();
+        // Control side of a panel switch: same takeover, and LINK learns which
+        // engine is live (a later restore for it applies its parameters there).
+        auto collectPanelEngine = [&] {
+            if (auto next = engineSwitcher.collect()) {
+                installLive(std::move(next));
+                linkSession.setCurrentEngine(engine->info().id);
+                std::printf("[zero-os] panel engine switch applied: engine %s\n", engine->info().id.c_str());
+            }
         };
         std::atomic<bool> running{true};
         std::thread audioThread([&] {
@@ -417,13 +495,16 @@ int main(int argc, char** argv) {
             std::vector<std::vector<std::uint8_t>> pending;
             linkSession.pollReplies(pending); // a finished snapshot read
             for (auto& r : pending) midi.sendSysEx(r);
+            collectPanelEngine();
             collectLink();
+            preparePanelEngine();
             reapEngines();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         audio.stop();
         if (audioThread.joinable()) audioThread.join();
-        collectLink(); // a restore applied just before the stop still hands over its engine
+        collectPanelEngine(); // a switch applied just before the stop still hands over its engine
+        collectLink();
         // Device error or stop: release every voice so no note can sustain
         // into a disconnected Tracker. Safe here — the audio thread is joined.
         engine->reset();
@@ -454,7 +535,7 @@ int main(int argc, char** argv) {
         while (!g_stopFlag) {
             auto now = usb::ReconnectController::Clock::now();
             if (!reconn.shouldAttempt(now)) {
-                interruptibleSleep(reconn.delayUntilNext(now));
+                interruptibleSleep(reconn.delayUntilNext(now), switchWhileStopped);
                 continue;
             }
             reconn.beginAttempt(now);
@@ -472,7 +553,7 @@ int main(int argc, char** argv) {
                                      "with USB RETURN enabled?\n",
                                      (unsigned long long)reconn.attempts(),
                                      (unsigned long long)reconn.failures(), (long long)d.count());
-                        interruptibleSleep(d);
+                        interruptibleSleep(d, switchWhileStopped);
                         continue;
                     }
                     pcm = t->pcmName;
@@ -529,7 +610,7 @@ int main(int argc, char** argv) {
                          (unsigned long long)reconn.attempts(),
                          (unsigned long long)reconn.failures(), (long long)d.count());
             (void)deviceError;
-            interruptibleSleep(d);
+            interruptibleSleep(d, switchWhileStopped);
         }
         if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }
         std::printf("[zero-os] standalone profile stopped (attempts=%llu failures=%llu)\n",
@@ -583,7 +664,7 @@ int main(int argc, char** argv) {
                                          : "audio/MIDI open failed",
                          pcmDevice.c_str(), (unsigned long long)reconn.attempts(),
                          (long long)d.count());
-            interruptibleSleep(d);
+            interruptibleSleep(d, switchWhileStopped);
         }
         if (everStreamed || g_stopFlag) {
             if (panelWorker) { panelWorker->stop(); gpioInput.stop(); oled.closeI2c(); }

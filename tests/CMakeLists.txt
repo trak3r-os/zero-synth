@@ -8,6 +8,7 @@ add_executable(zero_tests
   test_engines_new.cpp
   test_panel.cpp
   test_panel_hw.cpp
+  test_engine_switcher.cpp
   test_felucca_ports.cpp
   test_felucca_six.cpp
   test_fm6.cpp
@@ -61,6 +62,7 @@ add_test(NAME suite_engine_stress COMMAND zero_tests --filter EngineStress)
 add_test(NAME suite_newengines COMMAND zero_tests --filter Engines)
 add_test(NAME suite_panel COMMAND zero_tests --filter Panel)
 add_test(NAME suite_panel_hw COMMAND zero_tests --filter PanelHw)
+add_test(NAME suite_engine_switch COMMAND zero_tests --filter EngineSwitch)
 add_test(NAME suite_track3r_link COMMAND zero_tests --filter Track3rLink)
 add_test(NAME suite_zero_link_core COMMAND zero_tests --filter ZeroLinkCore)
 add_test(NAME suite_tracker_discovery COMMAND zero_tests --filter TrackerDiscovery)

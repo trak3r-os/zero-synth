@@ -20,9 +20,16 @@ The next navigation and telemetry pass is specified in the
   `CPU --` when the telemetry snapshot is stale (> 1 s). Source:
   `AudioTelemetryChannel` -> `TelemetryBridge` -> `PanelWorker` (200 ms poll).
   Status: host tests and simulator render only; not yet seen on the real OLED.
-- **Engine**: list of registered engines (sine, westcoast, fm, digital).
-  Select switches engine at once; descriptors + macro list are republished
-  together so stale edits cannot hit reused IDs.
+- **Engine**: list of registered engines. Push switches the engine that
+  plays. In the daemon the panel only asks for it (a `SelectEngine` command):
+  the daemon creates and initializes the engine on its control thread, the
+  audio thread switches to it at the next block boundary, and the panel then
+  moves to that engine, with its descriptors, macros and preset list
+  republished together so stale edits cannot hit reused IDs. Until then Home
+  shows `ENG >id`; if the engine cannot be created the request is dropped and
+  the old engine keeps playing. Choosing the engine that is already playing
+  does nothing (the patch is not reset). Without the daemon (simulator) the
+  model switches its own engine at once.
 - **Preset**: factory presets discovered from `presets/<engineId>/*.json`.
   The cursor starts on the loaded preset. Turning the encoder previews the
   highlighted preset on the engine once the knob has rested for about 100 ms

@@ -92,6 +92,7 @@ target_compile_options(plaits_dsp PRIVATE -Wno-unused-parameter -Wno-sign-compar
 add_library(zero_core STATIC
   src/core/parameter.cpp
   src/core/engine_registry.cpp
+  src/core/engine_switcher.cpp
   src/core/voice_manager.cpp
   src/core/app_config.cpp
   src/usb/tracker_discovery.cpp

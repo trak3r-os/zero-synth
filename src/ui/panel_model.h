@@ -4,9 +4,12 @@
 // the same actions: EC11 encoder + push, or five buttons. See docs/PANEL.md.
 //
 // Screens: Home is a menu (rotate to highlight, press to enter) leading to
-// Engine / Preset / Macros / Performance / Settings. The model owns the live engine
-// instance so an engine or preset switch publishes descriptors and values
-// together (queued edits from the previous engine cannot hit reused IDs).
+// Engine / Preset / Macros / Performance / Settings. Standalone (the simulator,
+// tests) the model owns its engine. In the daemon it only points at the
+// engine the audio thread renders: an ENGINE choice is sent to the daemon as a
+// SelectEngine command, and the model switches to the new engine when the
+// daemon posts it back (postEngine / applyPostedEngine), so descriptors,
+// presets and values always belong to the engine that is playing.
 #pragma once
 
 #include "core/engine.h"
@@ -44,11 +47,12 @@ constexpr int kSettingsRowCount = 9;
 // path as MIDI (at block boundaries), never by direct engine calls from the
 // UI thread.
 struct PanelCommand {
-    enum class Type : std::uint8_t { SetParam, LoadPreset };
+    enum class Type : std::uint8_t { SetParam, LoadPreset, SelectEngine };
     Type type = Type::SetParam;
     ParameterId param = 0;
     float value = 0.0f;
     std::string presetText; // LoadPreset: full preset JSON, already validated
+    std::string engineId;   // SelectEngine: registry id of the engine to switch to
 };
 
 class PanelModel {
@@ -56,7 +60,9 @@ public:
     PanelModel(EngineRegistry& registry, const std::string& presetsRoot,
                double sampleRate = 44100.0, unsigned int maxBlockSize = 256);
 
-    // Owns the live engine; starts with the first registered engine.
+    // Creates and owns an engine (no host). With a command sink installed the
+    // ENGINE screen does not call this: it sends a SelectEngine command and
+    // waits for the host to post the engine it switched to.
     bool selectEngine(const std::string& id);
     // Adopt an engine owned by the host (e.g. the daemon's live engine), so
     // panel edits apply to the engine that is actually rendering audio.
@@ -68,6 +74,11 @@ public:
     void postEngine(SynthEngine* e) { postedEngine_.store(e, std::memory_order_release); }
     bool applyPostedEngine();
     SynthEngine* adoptedEngine() const { return adopted_.load(std::memory_order_acquire); }
+    // A SelectEngine command the host could not carry out: any thread. The
+    // panel thread drops the pending request in applyPostedEngine().
+    void postEngineRequestFailed() { engineRequestFailed_.store(true, std::memory_order_release); }
+    // Engine id sent with SelectEngine and not switched to yet ("" = none).
+    const std::string& pendingEngineId() const { return pendingEngineId_; }
     // When set, parameter and preset writes are delivered through this sink
     // instead of calling the engine directly (audio-thread command path).
     void setCommandSink(std::function<void(const PanelCommand&)> sink) {
@@ -168,6 +179,8 @@ private:
     SynthEngine* engine_ = nullptr; // live engine (owned or external)
     std::atomic<SynthEngine*> postedEngine_{nullptr};
     std::atomic<SynthEngine*> adopted_{nullptr}; // mirror of engine_ for other threads
+    std::atomic<bool> engineRequestFailed_{false};
+    std::string pendingEngineId_;
     std::unique_ptr<SynthEngine> ownedEngine_;
     std::vector<std::string> engineIds_;
     std::vector<std::string> presetNames_, presetPaths_;

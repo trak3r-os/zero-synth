@@ -1,5 +1,56 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-11 — Panel ENGINE choice now switches the engine that plays
+
+Reported from the board's journal (2026-12-11): choosing an engine on the OLED changed the screen but not the sound, and
+the daemon logged `panel preset commands rejected: 10`. Cause, in the code: `PanelModel::selectEngine()` created and
+initialized an engine of its own (`ownedEngine_`), while the audio thread kept rendering the daemon's engine
+(`--engine` / `ZERO_ENGINE`, `chorus_poly` on the board). Only a LINK restore ever switched the audio thread. The panel
+then sent presets for its own engine, and `loadPresetIntoEngine()` on the audio thread rejected them as an engine
+mismatch.
+
+Fix: same handoff as a LINK restore. New `EngineSwitcher` (`src/core/engine_switcher.{h,cpp}`). With a command sink
+installed, the ENGINE screen sends `PanelCommand::Type::SelectEngine`; the daemon's sink only records the id
+(`request()`, panel thread). The control loop creates and initializes the engine (`prepare()`, with the session's
+negotiated rate and period); the block hook switches to it (`take()`, no allocation, lock or free); the control loop
+takes ownership (`collect()`), retires the old engine to `zombies` and posts the new one to the panel
+(`postEngine` -> `adoptExternalEngine` on the panel thread); the old engine is freed once the panel has moved over. LINK
+is told the new live engine id (`setCurrentEngine`). Only one engine switch (panel or LINK) is in flight at a time: the
+audio thread does not switch again until the control thread has collected the previous switch, so the control thread
+always knows which engine is live. Between sessions (no audio thread, e.g. waiting for the host) the control thread
+switches by itself, during the retry backoff too. Home shows `ENG >id` until the switch lands; a failed creation clears
+it (`postEngineRequestFailed`). Choosing the engine that is already playing sends nothing.
+
+Also changed: the `LinkSession` is now built with the device's negotiated rate and period (`audio.sampleRate()`,
+`audio.periodFrames()`, new accessor) instead of the requested `block`, so an engine prepared for a LINK restore matches
+the block size `process()` is called with when ALSA negotiates a period other than the one requested.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `EngineSwitcher`: prepare / take / collect, latest request wins, unknown engine fails, no second switch before collect | **host-tested** | `EngineSwitch.*` (4 unit tests) |
+| Daemon handoff with real threads: panel picks `westcoast` while `chorus_poly` plays; the audio thread renders westcoast, the panel points at it, a westcoast preset from the panel loads with 0 rejections, the old engine is freed | **host-tested** | `EngineSwitch.DaemonHandoffSwitchesThePlayingEngineAndItsPresetsLoad` (models the daemon's block hook and control loop; it does not run `daemon_main.cpp` itself) |
+| Panel model: SelectEngine sent instead of a panel-owned engine, `ENG >id` while pending, adoption, failure, re-choosing the live engine | **host-tested** | `Panel.EngineChoiceWithSinkAsksTheHostAndKeepsTheLiveEngine`, `Panel.EngineChoiceOfTheLiveEngineSendsNothing`, `Panel.FailedEngineSwitchDropsThePendingChoice`, `Panel.EngineChoiceWithoutSinkStillSwitchesLocally` |
+| Full host suite | **host-tested** | ALSA-enabled Release build (headers from Ubuntu's `libasound2-dev`, unpacked, not installed): `ctest` 36/36 run serially, `zero_tests` 296 tests. ThreadSanitizer: `EngineSwitch`, `Panel`, `Track3rLink` without reports. AddressSanitizer: the same filters, no reports. `zero-os-daemon --offline` smoke render OK. |
+| `daemon_main.cpp` changes (switch in the block hook, control-loop collect/prepare, switch between sessions) | **compiled only** | builds with ALSA on x86_64, no warnings in the changed files; no automated test runs the daemon's ALSA path |
+| On the Pi Zero (OLED ENGINE -> sound changes, presets of that engine load, journal shows `panel engine switch applied` and no rejections) | **not tested** | not built or installed on the board in this session |
+
+Pending hardware check: build and install the daemon on the board, then on the OLED go ENGINE -> pick an engine other
+than the one playing -> play notes (the timbre must change) -> PRESET -> pick a preset -> play. In the journal expect
+`[zero-os] panel engine switch applied: engine <id>` and, at the next stop, no `panel preset commands rejected` line.
+Creating some engines on the Pi Zero may take a while; while it runs the control loop does not poll MIDI (same as a
+LINK restore), so notes played during the switch arrive late. That time was not measured.
+
+Found on the board in the same journal, not addressed here: with panel PERIOD 128 the daemon logged `xruns=2386` and
+`worst_block_ms=33.90` against a 2.90 ms budget. This is in line with the 2026-12-09 measurements below
+(`chorus_poly` at 128: hundreds of xruns, one run with a 53.9 ms worst block). `worst_block_ms` times only
+`engine->process()`. Separately, the panel's preset load runs `loadPresetIntoEngine()` (JSON parse, allocation) inside
+the block hook, on the audio thread, which breaks the real-time rules in AGENTS.md. That is outside the timed region
+and was not changed here.
+
+Test-run note (pre-existing): under `ctest -j` the `PanelHw` settings-file tests fail at random, because
+`zero_tests_all`, `suite_panel` (its filter `Panel` also matches `PanelHw`) and `suite_panel_hw` write the same
+`zero_panel_settings_test.conf` at the same time. Serial `ctest` passes.
+
 ## 2026-12-09 (night, 3) — 141 new factory presets (62 -> 203), all 19 engines
 
 New preset files only; no engine code and no existing preset changed. Per engine: sine 6 (its first bank),

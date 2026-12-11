@@ -33,6 +33,7 @@ public:
     bool realtimeScheduling() const { return realtime_; }
     // Period (frames per block) the device actually accepted; 0 before open.
     unsigned int periodFrames() const { return bufferFrames_; }
+    double sampleRate() const { return sampleRate_; } // negotiated rate of the open device
     const AudioBackendStats& stats() const override { return stats_; }
     bool readTelemetry(AudioTelemetrySnapshot& out) const override {
         out = telemetry_.read();

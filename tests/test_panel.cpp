@@ -620,3 +620,97 @@ ZERO_TEST(Panel, PostedEngineIsAdoptedOnThePanelThreadAndReported) {
     ZERO_CHECK(p.currentEngineId() == "phase");
     ZERO_CHECK(!p.applyPostedEngine());         // consumed
 }
+
+// ENGINE screen helper: highlight `id` and push.
+static void chooseEngine(PanelModel& p, const std::string& id) {
+    openMenu(p, HomeItem::Engine);
+    for (size_t i = 0; i < p.engineIds().size() && p.engineIds()[p.cursor()] != id; ++i)
+        p.handleAction(PanelAction::Down);
+    p.handleAction(PanelAction::Select);
+}
+
+ZERO_TEST(Panel, EngineChoiceWithSinkAsksTheHostAndKeepsTheLiveEngine) {
+    // Regression: with the daemon's sink the panel used to create its own
+    // engine, so the screen showed the new engine while the audio thread kept
+    // rendering the old one, and every preset of the new engine was rejected.
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto live = EngineRegistry::instance().create("chorus_poly");
+    live->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.adoptExternalEngine(live.get());
+    std::vector<PanelCommand> sent;
+    p.setCommandSink([&](const PanelCommand& cmd) { sent.push_back(cmd); });
+
+    chooseEngine(p, "fm");
+    ZERO_CHECK(sent.size() == 1);
+    ZERO_CHECK(sent[0].type == PanelCommand::Type::SelectEngine);
+    ZERO_CHECK(sent[0].engineId == "fm");
+    ZERO_CHECK(p.engine() == live.get()); // no panel-owned engine
+    ZERO_CHECK(p.currentEngineId() == "chorus_poly");
+    ZERO_CHECK(p.pendingEngineId() == "fm");
+    ZERO_CHECK(p.screen() == PanelScreen::Home);
+    ZERO_CHECK(p.renderLines()[1].find("ENG >fm") == 0);
+
+    // The host switched the audio thread to its fm engine and posts it back.
+    auto fm = EngineRegistry::instance().create("fm");
+    fm->initialize(44100.0, 256);
+    p.postEngine(fm.get());
+    ZERO_CHECK(p.applyPostedEngine());
+    ZERO_CHECK(p.engine() == fm.get());
+    ZERO_CHECK(p.pendingEngineId().empty());
+    ZERO_CHECK(p.renderLines()[1].find("ENG >") == std::string::npos);
+    ZERO_CHECK(!p.presetPaths().empty());
+    for (const auto& path : p.presetPaths()) ZERO_CHECK(path.find("/fm/") != std::string::npos);
+
+    // An fm preset now goes out through the sink and loads on the fm engine.
+    sent.clear();
+    ZERO_CHECK(p.loadPreset(0));
+    ZERO_CHECK(sent.size() == 1 && sent[0].type == PanelCommand::Type::LoadPreset);
+    std::string err;
+    ZERO_CHECK(loadPresetIntoEngine(sent[0].presetText, *fm, err));
+    ZERO_CHECK(!loadPresetIntoEngine(sent[0].presetText, *live, err)); // the old engine would reject it
+}
+
+ZERO_TEST(Panel, EngineChoiceOfTheLiveEngineSendsNothing) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto live = EngineRegistry::instance().create("analog");
+    live->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.adoptExternalEngine(live.get());
+    std::vector<PanelCommand> sent;
+    p.setCommandSink([&](const PanelCommand& cmd) { sent.push_back(cmd); });
+    chooseEngine(p, "analog");
+    ZERO_CHECK(sent.empty()); // re-choosing what plays must not reset the patch
+    ZERO_CHECK(p.pendingEngineId().empty());
+    // ...but it cancels a pending choice: the host is asked for the live one again.
+    chooseEngine(p, "fm");
+    chooseEngine(p, "analog");
+    ZERO_CHECK(sent.size() == 2);
+    ZERO_CHECK(sent[1].type == PanelCommand::Type::SelectEngine && sent[1].engineId == "analog");
+    ZERO_CHECK(p.pendingEngineId().empty());
+}
+
+ZERO_TEST(Panel, FailedEngineSwitchDropsThePendingChoice) {
+    EngineRegistry::instance().registerBuiltinEngines();
+    auto live = EngineRegistry::instance().create("analog");
+    live->initialize(44100.0, 256);
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    p.adoptExternalEngine(live.get());
+    p.setCommandSink([](const PanelCommand&) {});
+    chooseEngine(p, "fm");
+    ZERO_CHECK(p.pendingEngineId() == "fm");
+    p.postEngineRequestFailed(); // host thread: the engine could not be created
+    ZERO_CHECK(p.applyPostedEngine()); // panel thread: redraw needed
+    ZERO_CHECK(p.pendingEngineId().empty());
+    ZERO_CHECK(p.engine() == live.get());
+    ZERO_CHECK(!p.applyPostedEngine());
+}
+
+ZERO_TEST(Panel, EngineChoiceWithoutSinkStillSwitchesLocally) {
+    // Simulator / no daemon: the model owns its engine as before.
+    EngineRegistry::instance().registerBuiltinEngines();
+    PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    chooseEngine(p, "fm");
+    ZERO_CHECK(p.currentEngineId() == "fm");
+    ZERO_CHECK(p.pendingEngineId().empty());
+}
