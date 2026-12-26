@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased — 36 engines, 2132 presets, effects, randomizer, new panel, 2026-12-26
+
+Designed and checked by measurement; nobody has listened to the new engines or presets yet. Evidence:
+`docs/DEVELOPMENT_STATUS.md`.
+
+- **17 new engines.** Synths: `viper` (dual-filter virtual analog), `hypersaw`, `oracle` (five-voice poly mod), `jove`
+  (twin VCO), `acid`, `soline` (string machine), `mutant` (20 oscillator models), `wavescan` (wavetables), `beatbox`
+  (8 kits). Simulators, a new family: `motor`, `rotor`, `dubsiren`, `gizmo`, `critter`, `elements`, `tract`, `brown`.
+- **All 19 existing engines rebuilt or extended**: anti-aliased oscillators, oversampled filters where they
+  distort, many new parameters. Ids and ranges of the old parameters were kept, the sound was not always:
+  - `chorus_poly` is 13-20 dB louder than before with old songs; check the mixer level.
+  - `ladder_mono`, `gfunk`, `fm`, `fm6`, `westcoast` and `drum` sound different with old patches. `westcoast` plays
+    chords unless `MODE` is mono.
+  - The six Felucca ports changed slightly, `noise` the most. `physical` and `plaits` keep their parameter laws, not
+    their exact sound.
+- **2132 factory presets (203 before)** in 16 categories. Every preset is checked for level, DC, clipping, hanging
+  notes and near-duplicates. Measured on a Pi Zero at full polyphony, the
+  heaviest takes 58 % of it and half of them less than 30 %.
+- **Effects rack on every engine**: drive, bass, chorus, phaser, delay, reverb (parameter ids 101..109). Off unless a
+  preset uses it; the whole rack costs about 13 to 16 % of the Pi Zero.
+- **Randomizer for every engine** (`src/core/patch_randomizer.h`): new sound, mutation, wild, or one section. It plays
+  each candidate silently, rejects the silent, broken or too expensive ones and sets the volume.
+- **`docs/ENGINES.md`**, generated from the code by the new `zero-engine-catalog`. More new tools:
+  `zero-engine-bench` (load on the Pi), `zero-random-patch`.
+- **Fixes**
+  - Values that arrive together with the first note count from its first sample. They used to slide in over about
+    20 ms, so the first note after a preset change could start with the old pitch, cutoff or glide.
+  - `fm6` operator ratios of 4x and above are exact now (they played lower than labelled).
+  - Three presets were filed under `gfunk` but belonged to `fm` and `digital`; they moved to their engines.
+  - Applying a preset on the audio thread searches the parameters of an engine much faster.
+- `physical` and `drum` no longer use vendored DSP; `third_party/phys-dsp` and `third_party/daisysp` left the build.
+- **New panel.** Every screen was redrawn for the 128x64 OLED, with own fonts in four sizes, icons, and animations
+  that never delay an input. It runs on the bench unit; what is still to be judged there is listed in `docs/PANEL.md`.
+  - **Home**: live scope (line, fill, mirror, spectrum, XY; hold to change), level with peak hold, voices, and a macro
+    appears for a moment when a controller moves it.
+  - **Engine**: a card per engine with its own emblem, grouped by family. **Preset**: grouped by category; a fast turn
+    jumps from group to group.
+  - **Sound** (new): every parameter of every engine, in pages with envelope, filter, waveform and FM algorithm drawings.
+  - **Random** (new): rolls new sounds, mutations or single sections, with eight steps of undo; a double push rolls the
+    open SOUND page.
+  - **Save** (new): user presets `USER 01` to `USER 99` per engine in `$STATE_DIRECTORY/presets`.
+  - **Settings**: new rows `SCOPE` and `SAVER` (screensaver while dimmed). Existing `panel.conf` files keep loading.
+  - Only the changed parts of a frame go over I2C, a bus error is followed by a full repaint, and a still screen sends
+    nothing. At most 1.2 % of the Pi Zero's CPU for drawing (measured; the I2C driver's share was not).
+- **The encoder follows kernel edge events** instead of sampling the pins every millisecond. On the Pi Zero the reader
+  needs 0.05 % of the CPU at rest (7.5 % before) and no longer loses steps on a fast turn (40 of 40 detents at 0.8 ms
+  per edge, 26 of 40 before). Kernels without line events fall back to sampling.
+- **Panel and audio thread no longer share the engine.** Edits, parsed presets, parameter values and scope samples cross
+  over lock-free, bounded paths (`src/app/panel_channel.h`). Fixes: presets were parsed (with allocations) on the audio
+  thread; the last value of a fast turn could be lost when the queue was full; panel edits were rounded to 7-bit
+  controller steps; the MIDI lamp and `RESET COUNTERS` were never connected in the daemon.
+- **Presets may carry a `category`** (`docs/PRESET_FORMAT.md`). Optional; the format version stays 1.
+- **New tools and options**: `zero-ui-bench` (cost of the panel), `zero-panel-sim --picture` (the OLED picture in a
+  terminal, in real time), `zero-oled-shot --sheet FILE` (all screens in one picture), `--cards FILE` (the card of every
+  engine) and `--movie DIR` (an animated tour, frame by frame).
+
 ## Unreleased — CPU readout, `--block`, UAC2 service, 2026-12-09
 
 - **141 new factory presets (62 -> 203), every engine covered.** New files only, no existing preset changed.

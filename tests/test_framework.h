@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -31,11 +32,20 @@ struct Registrar {
     }
 };
 
-inline int runAll(const std::string& filter = "") {
+// Share of a long sweep this process handles: ZERO_TEST_SHARD="k/n" (default
+// 0/1 = everything). Sweeps call shardOwns(i) with a running item number.
+inline bool shardOwns(unsigned item) {
+    unsigned k = 0, n = 1;
+    if (const char* s = std::getenv("ZERO_TEST_SHARD"))
+        if (std::sscanf(s, "%u/%u", &k, &n) != 2 || n == 0) { k = 0; n = 1; }
+    return item % n == k;
+}
+
+inline int runAll(const std::string& filter = "", bool exact = false) {
     int passed = 0, failed = 0, skipped = 0;
     for (auto& tc : registry()) {
         std::string full = tc.suite + "." + tc.name;
-        if (!filter.empty() && full.find(filter) == std::string::npos) {
+        if (!filter.empty() && (exact ? full != filter : full.find(filter) == std::string::npos)) {
             ++skipped;
             continue;
         }

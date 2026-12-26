@@ -75,6 +75,14 @@ public:
         return true;
     }
 
+    // Forgets the counted late blocks and the worst-block history (panel: PERF > RESET).
+    void clearCounters() {
+        late_ = 0;
+        worst_ = 0.0f;
+        winMax_ = 0.0;
+        for (double& h : hist_) h = 0.0;
+    }
+
     float loadPercent() const { return load_; }
     float worstBlockMs() const { return worst_; }
     float windowPeak() const { return peak_; }

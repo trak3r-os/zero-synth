@@ -20,20 +20,18 @@ Common MIDI map (all engines):
 | CC 120 / 123 | all sound off / all notes off |
 | Pitch bend | ±2 semitones |
 
-Macro names per engine:
+The macro names of all engines, and every other parameter with its id and range,
+are in [ENGINES.md](ENGINES.md), generated from the code.
 
-| Engine | 21 | 22 | 23 | 24 |
-| --- | --- | --- | --- | --- |
-| `westcoast` | FOLD (wavefolder drive) | RATIO (mod:carrier) | STRIKE (LPG pulse) | DECAY (LPG decay) |
-| `fm` | RATIO (fine ratio ×) | INDEX (mod index) | FEEDBACK (bounded ≤ 0.9) | DECAY (env decay ×) |
-| `digital` | VOWEL (formant morph / wavetable morph) | STRIKE (excitation punch) | DECAY (amp decay, applied on next trigger) | RESON (formant Q / fold drive) |
-| `gfunk` | GLIDE (portamento 0..2 s) | VIBRATO (delayed depth) | BRIGHT (cutoff scale) | RELEASE (release time, live) |
-| `analog` (FM-1 port) | CUT (filter cutoff) | RES (resonance) | DRV (drive) | MIX (osc mix) |
-| `phase` (FM-1 port) | DCW (phase-distortion depth) | FOLD (sine wavefolder) | WAVE2 (alternating wave) | DTN (second-line detune) |
+For most engines a macro is a second handle on a parameter that also has an id of
+its own (CUTOFF, for instance): both ids always read the same value.
 
-The `analog`/`phase` engines use parameter IDs 1..8 for the upstream EDIT
-params E0..E7, 9..12 for ATK/DEC/SUS/REL, 13 FTYPE (analog LP/BP/HP), 14
-VOLUME; CC 21..24 drive the macros above by aliasing those EDIT params.
+CC 1 (mod wheel) and channel pressure are vibrato and brightness on most synths;
+the simulators give the wheel a job of their own (throttle, echo feedback, squeeze).
+
+Effects rack: ids 101..109 exist on every engine (FX DRIVE, FX BASS, FX CHORUS,
+FX PHASER, DLY TIME, DLY FDBK, DLY MIX, REV SIZE, REV MIX). They are stored in
+presets and in TRACK3R LINK snapshots, and are off unless a preset turns them on.
 
 Concrete modulation routes implemented per engine:
 
@@ -46,10 +44,13 @@ Concrete modulation routes implemented per engine:
   G-Funk voice has delayed vibrato (ramps in ~0.4 s after each note-on) on
   frequency, ±0.5 st max at full depth.
 
-The OLED main edit page shows the active engine's four macros (IDs 21..24)
-with their actual labels and values. Lead patches on `gfunk` default to
+The MACROS screen shows the active engine's four macros (IDs 21..24) with their
+actual labels and values, and Home shows a macro for a moment when a controller
+moves it. All other parameters are on the SOUND screen. Lead patches on `gfunk` default to
 GLIDE / VIBRATO / BRIGHT / RELEASE; bass patches reuse the same IDs (short
 GLIDE, no VIBRATO, BRIGHT as cutoff, RELEASE as tail).
 
-All macro/parameter changes are smoothed per sample (10 ms one-pole), so
-Tracker automation of CC 21..24 is click-free and block-size independent.
+Parameter changes are smoothed (about 8 ms), so Tracker automation of CC 21..24
+is click-free and block-size independent. When the engine is silent there is
+nothing to click: values that arrive together with a note count from its first
+sample, so a preset change or a tracker step never bends the note it belongs to.

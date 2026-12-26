@@ -4,30 +4,32 @@
  * table, our generated FM6 tables, then the upstream core. All core functions
  * are static; the only externally visible symbols are the fm6_* API.
  *
- * Instance-local state: the core keeps its mutable fm6_bus scratch on the
- * stack of fm6_core_render() (FELUCCA_CPU2 = 0 keeps the .bss buffer off), and
- * every note/LFO state lives in the fm6_inst passed to each call, so two
- * instances never share state.
+ * Instance-local state: FELUCCA_CPU2 = 1 makes the core keep its two operator
+ * buses on the stack of fm6_core_render() (with 0 they are a static buffer
+ * shared by every instance), and every note/LFO state lives in the fm6_inst
+ * passed to each call, so two instances never share state.
  */
 #include "fm6_bridge.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-#define FELUCCA_CPU2 0
+#define FELUCCA_CPU2 1
 
 #include "../../../third_party/felucca-engines/fe_tables_44100.h" /* FS, CTL, SINE */
 #include "../../../third_party/fm6-core/fm6_tables_44100.h"
 #include "../../../third_party/fm6-core/fm6_core.c"
 
+#if FM6_QUANTUM != CTL
+#error "FM6_QUANTUM must match the core's control block"
+#endif
+
 struct fm6_inst {
     uint8_t patch[FM6_PATCH_SIZE];
-    fm6_note_t note[FM6_NVOICE];
-    int32_t pitch16[FM6_NVOICE]; /* note pitch in 1/16 st, incl. transpose */
+    fm6_note_t note[FM6_NVOICE][2]; /* [1] is the detuned double */
+    fm6_lfo_t lfo[FM6_NVOICE];      /* per voice: LFO DELAY starts again for each key only */
+    uint8_t key[FM6_NVOICE], vel[FM6_NVOICE];
     uint8_t live[FM6_NVOICE];
-    fm6_lfo_t lfo;
-    int32_t acc[CTL];            /* partial-quantum accumulator */
-    uint32_t acc_fill;
 };
 
 fm6_inst_t* fm6_create(void)
@@ -47,17 +49,19 @@ void fm6_load_default_patch(fm6_inst_t* inst)
     for (k = 0; k < 6u; k++) {
         uint8_t* op = inst->patch + k * FM6_FP_OP;
         op[FM6_FP_R1] = 90; op[FM6_FP_R2] = 40; op[FM6_FP_R3] = 40; op[FM6_FP_R4] = 50;
-        op[FM6_FP_L1] = 99; op[FM6_FP_L2] = 99; op[FM6_FP_L3] = 70; op[FM6_FP_L4] = 0;
+        op[FM6_FP_L1] = 99; op[FM6_FP_L2] = 70; op[FM6_FP_L3] = 70; op[FM6_FP_L4] = 0;
         op[FM6_FP_BP] = 60;
-        op[FM6_FP_KVS] = 2;
-        op[FM6_FP_OL] = k == 0 ? 99 : 60; /* op 0 (the sixth) is the default carrier */
-        op[FM6_FP_FC] = 1;                /* ratio 1.00 */
+        op[FM6_FP_AMS] = 1;
+        op[FM6_FP_KVS] = 3;
+        op[FM6_FP_OL] = 80;
+        op[FM6_FP_FC] = 1;                /* ratio 1.00, see fm6_patch_set() */
         op[FM6_FP_DET] = 7;               /* detune center */
     }
-    inst->patch[FM6_FP_ALG] = 0;          /* single carrier with feedback path */
     inst->patch[FM6_FP_FB] = 3;
     inst->patch[FM6_FP_OKS] = 1;
     inst->patch[FM6_FP_LFS] = 30;
+    inst->patch[FM6_FP_LPMS] = 3;         /* 0 would disconnect the LFO from pitch */
+    inst->patch[FM6_FP_LFW] = 4;          /* sine */
     inst->patch[FM6_FP_TRNSP] = 60;
     /* pitch envelope: level 50 is the center (PENV_TAB[50] = 0, no offset);
      * level 0 would be -128 units = four octaves down */
@@ -66,7 +70,8 @@ void fm6_load_default_patch(fm6_inst_t* inst)
     inst->patch[FM6_FP_PL1] = 50; inst->patch[FM6_FP_PL2] = 50;
     inst->patch[FM6_FP_PL3] = 50; inst->patch[FM6_FP_PL4] = 50;
     memcpy(inst->patch + FM6_FP_NAME, "INIT VOICE", 10);
-    fm6_lfo_reset(&inst->lfo, inst->patch);
+    for (k = 0; k < FM6_NVOICE; k++)
+        fm6_lfo_reset(&inst->lfo[k], inst->patch);
 }
 
 uint8_t fm6_patch_get(const fm6_inst_t* inst, int byte)
@@ -76,105 +81,112 @@ uint8_t fm6_patch_get(const fm6_inst_t* inst, int byte)
     return inst->patch[byte];
 }
 
-void fm6_patch_set(fm6_inst_t* inst, int byte, uint8_t value)
+/* The output level (microsteps) of operator op for a key and velocity, as
+ * fm6_note_init() computes it. */
+static int32_t fm6_outlevel(const uint8_t* op, int32_t key, int32_t vel)
 {
-    if (byte < 0 || byte >= FM6_PATCH_SIZE)
-        return;
-    inst->patch[byte] = value;
-    if (byte >= FM6_FP_LFS && byte <= FM6_FP_LPMS) /* LFO section: re-derive the rate */
-        fm6_lfo_reset(&inst->lfo, inst->patch);
+    int32_t ol = fm6_scaleout(op[FP_OL]) + fm6_scale_level(key, op);
+    ol = (ol > 127 ? 127 : ol) << 5;
+    ol += fm6_scale_vel(vel, op[FP_KVS]);
+    return ol < 0 ? 0 : ol;
 }
 
-void fm6_note_on(fm6_inst_t* inst, int slot, uint8_t note, uint8_t vel, int32_t pitch16)
+/* Move a sounding envelope to a new output level. Levels are logarithmic and
+ * the output level is an offset, so shifting level and target is exact. */
+static void fm6_env_shift(fm6_env_t* e, int32_t outlevel)
 {
-    fm6_note_t* n;
+    const int32_t d = (outlevel - e->outlevel) * (1 << 16), low = 16 << 16;
+    if (!d)
+        return;
+    e->outlevel = (int16_t)outlevel;
+    e->level = e->level + d < low ? low : e->level + d;
+    e->target = e->target + d < low ? low : e->target + d;
+    e->rising = (uint8_t)(e->target > e->level);
+}
+
+void fm6_patch_set(fm6_inst_t* inst, int byte, uint8_t value)
+{
+    uint32_t v;
+    if (byte < 0 || byte >= FM6_PATCH_SIZE || inst->patch[byte] == value)
+        return;
+    inst->patch[byte] = value;
+    if (byte >= FM6_FP_LFS && byte <= FM6_FP_LPMS) { /* LFO section: re-derive the rate */
+        for (v = 0; v < FM6_NVOICE; v++)
+            fm6_lfo_reset(&inst->lfo[v], inst->patch);
+    } else if (byte < 6 * FM6_FP_OP && byte % FM6_FP_OP == FM6_FP_OL) {
+        const uint32_t k = (uint32_t)(byte / FM6_FP_OP);
+        const uint8_t* op = inst->patch + k * FM6_FP_OP;
+        for (v = 0; v < FM6_NVOICE; v++) {
+            if (!inst->live[v])
+                continue;
+            fm6_env_shift(&inst->note[v][0].env[k], fm6_outlevel(op, inst->key[v], inst->vel[v]));
+            fm6_env_shift(&inst->note[v][1].env[k], fm6_outlevel(op, inst->key[v], inst->vel[v]));
+        }
+    }
+}
+
+uint32_t fm6_carrier_mask(uint32_t alg) { return fm6_carriers(alg); }
+
+void fm6_voice_on(fm6_inst_t* inst, int slot, uint8_t note, uint8_t vel)
+{
+    int fresh, i;
     if (!inst || slot < 0 || slot >= FM6_NVOICE)
         return;
-    n = &inst->note[slot];
-    inst->pitch16[slot] = pitch16;
-    fm6_lfo_reset(&inst->lfo, inst->patch);
-    fm6_lfo_key(&inst->lfo); /* key sync */
-    fm6_note_init(n, inst->patch, note, vel, inst->live[slot] ? 0 : 1);
-    fm6_note_key(n, inst->patch, 1);
+    fresh = !inst->live[slot];
+    fm6_lfo_key(&inst->lfo[slot]); /* restarts the delay; the phase only with key sync on */
+    for (i = 0; i < 2; i++) {
+        fm6_note_init(&inst->note[slot][i], inst->patch, note, vel, fresh);
+        fm6_note_key(&inst->note[slot][i], inst->patch, 1);
+    }
+    inst->key[slot] = note;
+    inst->vel[slot] = vel;
     inst->live[slot] = 1;
 }
 
-void fm6_note_off(fm6_inst_t* inst, int slot)
+void fm6_voice_off(fm6_inst_t* inst, int slot)
 {
     if (!inst || slot < 0 || slot >= FM6_NVOICE || !inst->live[slot])
         return;
-    fm6_note_key(&inst->note[slot], inst->patch, 0);
+    fm6_note_key(&inst->note[slot][0], inst->patch, 0);
+    fm6_note_key(&inst->note[slot][1], inst->patch, 0);
 }
 
-void fm6_panic(fm6_inst_t* inst)
+void fm6_voice_kill(fm6_inst_t* inst, int slot)
 {
+    if (inst && slot >= 0 && slot < FM6_NVOICE)
+        inst->live[slot] = 0;
+}
+
+int fm6_voice_live(const fm6_inst_t* inst, int slot)
+{
+    return inst && slot >= 0 && slot < FM6_NVOICE && inst->live[slot];
+}
+
+void fm6_voice_render(fm6_inst_t* inst, int slot, int32_t* out, int32_t* out2, int32_t logfreq,
+                      int32_t double_offset, const int32_t ratio[6], int32_t modlevel)
+{
+    fm6_note_t* n = inst->note[slot];
+    const uint32_t alg = inst->patch[FM6_FP_ALG];
+    const int32_t fb = inst->patch[FM6_FP_FB];
+    const int32_t lfo = fm6_lfo_sample(&inst->lfo[slot]);
+    const int32_t delay = fm6_lfo_delay(&inst->lfo[slot]);
     uint32_t k;
-    if (!inst)
-        return;
-    for (k = 0; k < FM6_NVOICE; k++)
-        inst->live[k] = 0;
-    inst->acc_fill = 0;
-}
-
-/* One 32-sample control quantum into out (Q24, adds). */
-static void fm6_render_quantum(fm6_inst_t* inst, int32_t* out, int32_t bend16)
-{
-    int32_t lfo_val = fm6_lfo_sample(&inst->lfo);
-    int32_t lfo_delay = fm6_lfo_delay(&inst->lfo);
-    uint32_t alg = inst->patch[FM6_FP_ALG];
-    int32_t fb = inst->patch[FM6_FP_FB];
-    int32_t dt[6] = {0, 0, 0, 0, 0, 0};
-    uint32_t k, i;
-    for (k = 0; k < FM6_NVOICE; k++) {
-        int32_t tmp[CTL];
-        int32_t logfreq;
-        if (!inst->live[k])
-            continue;
-        logfreq = fm6_note_logfreq(inst->pitch16[k] + bend16, 0);
-        if (fm6_note_compute(&inst->note[k], inst->patch, tmp, lfo_val, lfo_delay,
-                             logfreq, alg, fb, dt, 0)) {
-            for (i = 0; i < CTL; i++)
-                out[i] += tmp[i];
+    /* Both notes run even without the double, so that switching it on in the
+     * middle of a note finds its envelopes in the right place; without out2
+     * only the envelopes advance. */
+    if (!fm6_note_compute(&n[0], inst->patch, out, lfo, delay, logfreq, alg, fb, ratio, modlevel))
+        memset(out, 0, FM6_QUANTUM * sizeof *out);
+    if (out2) {
+        if (!fm6_note_compute(&n[1], inst->patch, out2, lfo, delay, logfreq + double_offset, alg, fb, ratio, modlevel))
+            memset(out2, 0, FM6_QUANTUM * sizeof *out2);
+    } else {
+        for (k = 0; k < 6u; k++) {
+            n[1].env[k] = n[0].env[k];
+            n[1].op[k] = n[0].op[k];
         }
-        if (fm6_note_done(&inst->note[k], inst->patch, alg))
-            inst->live[k] = 0;
+        n[1].fb[0] = n[0].fb[0];
+        n[1].fb[1] = n[0].fb[1];
     }
-}
-
-uint32_t fm6_render(fm6_inst_t* inst, int32_t* out, uint32_t n, int32_t bend16)
-{
-    uint32_t done = 0, voices = 0, k;
-    if (!inst || !out)
-        return 0;
-    for (k = 0; k < FM6_NVOICE; k++)
-        if (inst->live[k])
-            voices++;
-    while (done < n) {
-        uint32_t take, i;
-        if (inst->acc_fill == 0) { /* start a fresh 32-sample quantum */
-            memset(inst->acc, 0, sizeof inst->acc);
-            fm6_render_quantum(inst, inst->acc, bend16);
-        }
-        take = n - done;
-        if (take > CTL - inst->acc_fill)
-            take = CTL - inst->acc_fill;
-        for (i = 0; i < take; i++)
-            out[done + i] += inst->acc[inst->acc_fill + i];
-        inst->acc_fill += take;
-        if (inst->acc_fill == CTL)
-            inst->acc_fill = 0;
-        done += take;
-    }
-    return voices;
-}
-
-uint32_t fm6_active_voices(const fm6_inst_t* inst)
-{
-    uint32_t k, v = 0;
-    if (!inst)
-        return 0;
-    for (k = 0; k < FM6_NVOICE; k++)
-        if (inst->live[k])
-            v++;
-    return v;
+    if (fm6_note_done(&n[0], inst->patch, alg))
+        inst->live[slot] = 0;
 }

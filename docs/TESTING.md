@@ -3,6 +3,7 @@
 ```bash
 scripts/build.sh
 scripts/test.sh                 # full ctest run
+scripts/test-parallel.sh        # every case once, in parallel processes; much faster
 cd build && ctest -R suite_midi --output-on-failure   # one suite
 build/tests/zero_tests --filter SineEngine             # one test
 ```
@@ -20,13 +21,14 @@ build/tests/zero_tests --filter SineEngine             # one test
 
 ## Engine stress and the engine-check tool
 
-`EngineStress` (15 cases, `ctest -R suite_engine_stress`) runs against **every
+`EngineStress` (`ctest -R suite_engine_stress`) runs against **every
 registered engine** and every factory preset: parameter extremes (all pinned,
 one at a time, out-of-range, NaN/inf), the whole MIDI range, voice floods and
 the `maxVoices` cap, sample-rate/block-size matrix (`initialize()` must agree
 with the rate range in `info()`), re-initialisation, release to silence,
 output independent of host block size, DC offset, parameter read-back and two
-instances not interfering. Build it with sanitizers to catch memory/UB bugs the
+instances not interfering, and settings that arrive with the first note counting
+from its first sample. Build it with sanitizers to catch memory/UB bugs the
 asserts cannot see:
 
 ```bash
@@ -51,11 +53,45 @@ note-off, faster than real time): they do not judge how an engine sounds.
 
 ## Panel
 
-`Panel` (`tests/test_panel.cpp`) and `PanelHw` (`tests/test_panel_hw.cpp`) cover the panel model, the worker loop and the
-settings file without any hardware. Two cases use a deferred command sink that behaves like the daemon's (the edit reaches
-the engine one block later): `Panel.ConfirmedMacroValueSurvivesTheAsyncCommandPath` and
-`Panel.PresetTurnPreviewsAfterTheKnobRestsPushKeepsAndGoesHome`. The worker polls are simulated by calling
-`pollPending()` / `pollPreview()` directly.
+None of these need hardware. The display tests talk to a simulated SSD1306 that
+interprets the real command and data bytes, so what they compare is what would be
+on the glass.
+
+| Suite (`tests/test_panel*.cpp`) | Covers |
+| --- | --- |
+| `Panel` | The model: navigation, edits, engine and preset choice, settings, the asynchronous command path (a deferred sink answers a block later, like the daemon) |
+| `PanelHw` | Quadrature decoder, key, settings file, idle timer, worker loop |
+| `PanelLink` | Everything between the panel and the audio thread: edits, patches, value mirror, scope tap; `AllThreadsAtOnce` runs them together |
+| `PanelDisplay` | Partial flushes, recovery from bus errors, frames and bytes per second of every scope picture and every movement, nothing drawn in silence, behaviour on a slow bus |
+| `PanelScreens` | Pages of every engine, units, steps, filter / envelope / algorithm drawings, no cut or overlapping text on any screen of any engine, user presets on disk |
+| `PanelBrowse` | Preset categories, header scan against the full parser, flicks |
+| `PanelRandom` | RANDOM, undo, saving a rolled sound |
+| `PanelMotion` | Movements end soon and on the right picture, never delay an input, allocate nothing; the screensaver never stands still |
+
+`--filter Panel` runs all of them. The layout check is in `tests/panel_fixture.h`
+(`layoutIsClean`): call it for a new screen.
+
+ThreadSanitizer, for the paths between the threads (`setarch -R` works around
+the address space layout of newer kernels):
+
+```bash
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS=-fsanitize=thread -DCMAKE_C_FLAGS=-fsanitize=thread \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread
+cmake --build build-tsan -j --target zero_tests
+TSAN_OPTIONS=exitcode=66 setarch -R build-tsan/tests/zero_tests --filter PanelLink
+```
+
+`PanelHw` reports three races there that are in the tests themselves: they look at
+the model or the display while the worker thread is still running.
+
+`zero-ui-bench [--engine ID] [--roll ENGINE]...` prints the CPU time and the I2C
+bytes per frame of every screen, and the time of the slow jobs. Numbers from a PC
+say nothing about the Pi; run it there. `zero-oled-shot --sheet FILE` draws every
+screen into one picture: look at it after every change to the panel.
+
+`scripts/test-parallel.sh BUILD_DIR JOBS [REGEX]` runs the cases in parallel, one
+process each (`PanelHw` stays in one process, its cases share a settings file).
 
 ## Simulator vs hardware
 

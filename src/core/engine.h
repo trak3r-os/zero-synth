@@ -24,7 +24,8 @@ enum class EngineCategory : std::uint8_t {
     Drums,
     Physical,
     Sampler,
-    Other
+    Other,
+    Simulation // machines, creatures, weather... things that are not instruments
 };
 
 struct EngineInfo {
@@ -37,6 +38,7 @@ struct EngineInfo {
     unsigned int maxVoices = 1;
     double minSampleRate = 8000.0;
     double maxSampleRate = 96000.0;
+    std::string tagline = {}; // one line for the engine browser, at most 21 characters
 };
 
 class SynthEngine {

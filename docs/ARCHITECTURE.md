@@ -27,6 +27,13 @@ are preallocated in `initialize()` / `open()`. Parameter changes and MIDI
 events are applied at block boundaries. Engine switching happens outside the
 audio path with a mute/crossfade.
 
+The panel thread and the audio thread share no lock and no engine. Parameter
+edits and parsed presets go to the audio thread through `EngineCommandQueue`;
+parameter values, output samples for the scope, and telemetry come back through
+`ParamMirror`, `ScopeTap` and `AudioTelemetryChannel`. Each of them is bounded
+and preallocated. `src/app/panel_channel.h` ties them together; see
+[Panel](PANEL.md#how-it-stays-out-of-the-way-of-the-audio).
+
 ## Data flow (MVP)
 
 ```

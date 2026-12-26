@@ -1,5 +1,88 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-26 — 36 engines, 2132 presets, effects rack, randomizer
+
+17 new engines (9 synths, 8 simulators), the 19 existing ones rebuilt or extended, an effects rack around every engine, a
+patch randomizer that works for every engine, and factory banks of 32 to 97 presets per engine. What each engine is, with
+macros, parameters and preset counts: [ENGINES](ENGINES.md).
+
+**Nobody has listened to any of it.** Sounds were judged by level, spectrum, tuning and spectrogram.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Full suite on the final tree | **host-tested** | Release x86_64: 699 cases, 0 failed (`scripts/test-parallel.sh`) |
+| Memory, undefined behaviour, data races | **host-tested** | AddressSanitizer + UBSan: 699 cases, no reports. ThreadSanitizer on the panel and engine-switch suites: no reports except four in one test (`PanelHw.WorkerDims...`), which reads the model and the display while the worker runs |
+| Every preset loads and renders: finite, bounded, no DC, decays, not silent | **host-tested** | `zero-engine-check --presets presets`: 36 defaults + 2132 presets, 0 failed; also `EngineStress` |
+| Banks: level, hanging tails, clipping, too-similar pairs, names, categories | **host-tested** | offline audit of every bank, 0 failures; the remaining warnings are long tails left on purpose and short, quiet percussion |
+| No ARMv7 or NEON code | **checked** | all 143 cross-compiled objects are `v6KZ` / `VFPv2` (`readelf -A`); linked on the board against its own libraries |
+| Load of every engine, default patch, full polyphony | **measured on the Pi Zero** | 6.3 % (`drum`) to 44.9 % (`hypersaw`); table in [PERFORMANCE](PERFORMANCE.md) |
+| Load of the presets | **measured on the Pi Zero** | all 2132 at full polyphony: median 29.2 %, 128 of them above 50 %, highest 58.1 % (`elements/reactor_leak`); per engine in [PERFORMANCE](PERFORMANCE.md) |
+| The daemon in real time | **measured on the Pi Zero, ALSA Loopback** | each of the 36 engines for 14 s at 256 frames, `SCHED_FIFO`, played over the ALSA sequencer (8-note chords, fast notes, all four macros moving): 0 xruns, 0 clips, slowest block 3.77 ms of 5.80 ms (`tract`) |
+| Installation on the board | **done** | objects cross-compiled, linked on the board; service active, 0 restarts, 2132 presets, no panel or I2C errors in the journal, about 6.5 MB resident, 0.8 % CPU while waiting for a host. An engine was then chosen with the real knob (journal). The previous version is kept in `/opt/zero-os/backup-1226` |
+| Encoder reader (edge events instead of 1 ms sampling) | **measured on the Pi Zero** | on three free pins driven by a second program: 40 of 40 detents at every speed down to 0.8 ms per edge (old reader 26), 100 of 100 next to an audio-like load (old 31), 10 short and 5 long presses, 0.05 % CPU at rest (old 7.5 %) |
+| USB audio to a host, the Tracker, 64 and 128 frame periods with the new engines | **not tested** | the board is in Ethernet mode, where the USB sound card does not exist, and the Loopback cannot pace periods below 256 |
+| Sound | **not auditioned** | |
+
+Behaviour that changed for existing songs:
+
+- `chorus_poly` plays 13 to 20 dB louder with settings stored before this version.
+- `ladder_mono`, `gfunk`, `fm`, `fm6`, `westcoast` and `drum` sound different with old patches; the Felucca ports a
+  little, `noise` the most. `westcoast` is polyphonic unless `MODE` says otherwise.
+- Audio-rate cross modulation in `oracle` and `ladder_mono` stays in tune.
+
+Found and fixed while integrating:
+
+- Values sent together with the first note slid in over about 20 ms, so the first note after a preset change could start
+  with the old pitch, glide or cutoff. On a silent engine they now count from the first sample
+  (`EngineStress.SettingSentWithTheFirstNoteBelongsToIt`: every parameter of every engine; 569 violations without the fix).
+- The effects drive left a DC offset on asymmetric waves (`FxRack.DriveLeavesNoOffset`).
+- On Home the voice marks touched the last letter of a long engine name (`Brown Trombone`); found while rendering the
+  README animation (`PanelScreens.TheEngineNameOnHomeTouchesNothingBelowIt`, fails with the old drawing).
+- `fm6` ratios of 4x and above are exact, and the three presets filed under `gfunk` by mistake moved to their engines;
+  both were listed as open on 2026-12-09.
+
+Known limits:
+
+- The whole effects rack adds about 13 to 16 % load. A heavy preset with every effect switched on by hand can exceed the
+  budget at small periods. The randomizer stays below 60 % (measured on a chord while it auditions).
+- LOOP, ARP and simulator rhythms run at their own tempo; nothing follows MIDI clock.
+- `layered_pcm` needs 0.33 s to start (its waves are computed), `padsynth` 0.06 s, `wavescan` 0.4 s the first time.
+- `dubsiren` horns swell in on low keys (up to 0.16 s at C2), as a real diaphragm does.
+
+## 2026-12-26 — New panel: every screen redrawn, SOUND, RANDOM, SAVE, lock-free paths to the engine
+
+What it does is described in [PANEL](PANEL.md). It runs on the bench unit (section above); nobody has reported yet how it looks and feels there.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| All screens, interactions, user presets, settings compatibility | **host-tested** | `Panel` 27, `PanelHw` 19, `PanelScreens` 26, `PanelBrowse` 6, `PanelRandom` 7 cases; full host suite 374 cases, 0 failed (Release, x86_64) |
+| No text cut, overlapping or without a margin on any screen, for every page and parameter of every engine | **host-tested** | `PanelScreens.NoTextIsCutOrOverlapsOnAnyScreenOfAnyEngine` and `layoutIsClean()` in the other suites; the contact sheet was also checked by eye |
+| Partial I2C flushes, recovery from bus errors, byte budgets | **simulator-tested** | `PanelDisplay` (13): a simulated SSD1306 decodes the real byte stream. Playing Home sends at most 5.7 kB/s (13 % of a 400 kHz bus) at 16.7 frames/s, a menu step 1.1 kB, a change of screen about 4 kB, a silent screen nothing |
+| Movements end within 200 ms, never delay an input, and a frame allocates nothing | **host-tested** | `PanelMotion` (7), with a counting `operator new` |
+| Paths between panel and audio thread | **host-tested** | `PanelLink` (11). ThreadSanitizer: `PanelLink`, `PanelDisplay`, `PanelMotion`, `PanelRandom`, `PanelScreens`, `PanelBrowse`, `EngineSwitch` without reports; `PanelHw` three reports, all in test code that reads the model while the worker runs. AddressSanitizer + UBSan: all `Panel*` suites, `EngineSwitch` and `Preset` without reports |
+| Drawing cost | **measured on the Pi Zero** | `zero-ui-bench`, `chorus_poly`: 0.05-0.81 ms per frame, at most 1.23 % CPU (the rolling die at 25 frames/s); table in [PANEL](PANEL.md#what-it-costs). The bus time there is computed from the bytes |
+| Slow jobs on the panel thread | **measured on the Pi Zero** | 80 presets listed in 16.0 ms CPU, longest slice 1.8 ms; a roll 0.5-1.0 s in slices of at most 17 ms; building the silent engine before the first roll 3 ms, but 47 ms for `padsynth` and 110 ms for `layered_pcm` (the panel stands still that long, the audio does not wait) |
+| `daemon_main.cpp` with the new channel | **smoke-tested** | built with ALSA on x86_64, ran for 3 s on the `null` PCM, stopped cleanly on SIGTERM three times, 0 xruns. No GPIO or I2C on that machine, so without a panel thread |
+| Look on the glass, knob feel, reported by a person; real I2C timing at 100 / 400 kHz, CPU time of the I2C driver | **not tested** | check list at the end of [PANEL](PANEL.md#what-has-and-has-not-been-checked) |
+
+Fixed on the way (all found by reading `daemon_main.cpp` and by the new tests):
+
+- Panel presets were parsed on the audio thread, with allocations, and handed over in two string slots that both threads
+  could touch at once. They are now parsed on the panel thread and arrive as a fixed-size patch.
+- Edits went out as 7-bit controllers through the MIDI queue: 128 steps, only ids below 128, and the last value of a fast
+  turn was lost when the queue was full.
+- The MIDI lamp and `RESET COUNTERS` were never connected in the daemon.
+- The panel called `getParameter()` on the engine another thread was rendering.
+- Preset files written for another engine were listed but could not be loaded. They are now left out of the list and
+  named in the journal.
+
+Known and not changed:
+
+- Two vendored cores keep mutable static data (the Felucca phase buffers, `stmlib::Random`). The silent audition of
+  RANDOM can run next to the playing engine of the same kind. On the Pi's single core the audio thread interrupts the
+  audition, never the other way round, so only the audition can be disturbed; on a multi-core host it is a race.
+- The I2C bus runs at the Pi's default of 100 kHz unless `config.txt` says otherwise; pages then change without sliding.
+
 ## 2026-12-11 — Panel ENGINE choice now switches the engine that plays
 
 Reported from the board's journal (2026-12-11): choosing an engine on the OLED changed the screen but not the sound, and
@@ -70,13 +153,13 @@ idea on the ladder filter (vibrato there is CC 1 only). Every new file lists the
 
 Found while voicing, not fixed (pre-existing):
 
-- **FM6 operator ratios of 4x and above play lower than labelled.** `Fm6Engine` converts the ratio to a power-of-two
+- (Fixed 2026-12-26.) **FM6 operator ratios of 4x and above play lower than labelled.** `Fm6Engine` converts the ratio to a power-of-two
   coarse step, but the vendored core's coarse table is linear (DX7 style). Measured with one sine operator on note 60
   (261.6 Hz): ratio 2 -> 523 Hz (correct), ratio 4 -> 786 Hz (3x), ratio 8 -> 1044 Hz (4x). The new FM6 presets stay at
   3.5x or below, where the mapping is exact. Fixing it would change the shipped Inharmonic Bell (5.4x).
 - **PHYSICAL `BOW` gave no sustain** in offline renders (a held STRING/MODAL note with BOW 0.6..0.7 decayed like a struck
   one), so no bowed presets were added. `DECAY` on that engine is damping: higher is shorter.
-- **The panel lists every file in `presets/<engine>/` but refuses to load one written for another engine**, so
+- (Fixed 2026-12-26.) **The panel lists every file in `presets/<engine>/` but refuses to load one written for another engine**, so
   `presets/gfunk/{electric_keys,soft_chord_stab,vowel_hook}.json` (engine `fm` / `digital`) show up under G-FUNK and do
   nothing when pushed.
 - PLAITS MODAL patches reach the engine's internal clamp (peak 0.99) at any VOLUME, as the existing Modal Bell does.

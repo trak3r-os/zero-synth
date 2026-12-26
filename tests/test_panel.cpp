@@ -100,11 +100,14 @@ ZERO_TEST(Panel, NavigationRoundTrip) {
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     p.handleAction(PanelAction::Select); // Home -> Engine
     ZERO_CHECK(p.screen() == PanelScreen::Engine);
+    ZERO_CHECK(p.engineIds()[p.cursor()] == p.currentEngineId()); // the cursor starts on the live engine
     p.handleAction(PanelAction::Down);
     p.handleAction(PanelAction::Down);
-    p.handleAction(PanelAction::Select); // pick 3rd engine
+    const std::string wanted = p.engineIds()[p.cursor()];
+    ZERO_CHECK(wanted != "sine");
+    p.handleAction(PanelAction::Select); // pick the engine two entries further
     ZERO_CHECK(p.screen() == PanelScreen::Home);
-    ZERO_CHECK(p.currentEngineId() == "fm");
+    ZERO_CHECK(p.currentEngineId() == wanted);
     openMenu(p, HomeItem::Preset);
     ZERO_CHECK(p.screen() == PanelScreen::Preset);
     p.handleAction(PanelAction::Back);
@@ -116,8 +119,10 @@ ZERO_TEST(Panel, EngineListViewportFollowsCursor) {
     // row stays visible (the cursor moves through the whole catalog).
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel p(EngineRegistry::instance(), ZERO_PRESETS_DIR);
-    const auto ids = EngineRegistry::instance().engineIds();
-    ZERO_CHECK(ids.size() > 6);
+    const auto& ids = p.engineIds(); // browser order: grouped by family
+    ZERO_CHECK(ids.size() == EngineRegistry::instance().engineIds().size());
+    ZERO_CHECK(ids.size() > 9);
+    ZERO_CHECK(p.selectEngine(ids.front())); // the cursor starts on the live engine
     p.handleAction(PanelAction::Select); // Home -> Engine
     for (int i = 0; i < 8; ++i) p.handleAction(PanelAction::Down); // cursor = 8
     auto lines = p.renderLines();
@@ -135,6 +140,7 @@ ZERO_TEST(Panel, EngineListViewportFollowsCursor) {
     ZERO_CHECK(lines[6].substr(1, ids.back().size()) == ids.back());
     // First page again: no scroll indicator, first row visible.
     PanelModel p2(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    ZERO_CHECK(p2.selectEngine(ids.front()));
     p2.handleAction(PanelAction::Select);
     auto l2 = p2.renderLines();
     ZERO_CHECK(l2[0].find("ENGINE") == 0 && l2[0].find('^') == std::string::npos);
@@ -185,11 +191,11 @@ ZERO_TEST(Panel, CommandSinkRoutesWritesThroughHostPath) {
     // Drain and apply like the daemon block hook does on the audio thread.
     std::vector<MidiEvent> events;
     queue.drain(events, 64);
-    ZERO_CHECK(events.size() == 1);
+    ZERO_CHECK(events.size() == 10); // live editing: every step is sent, the last one is the value kept
     for (auto& ev : events) engine->handleEvent(ev);
     float applied = engine->getParameter(21);
-    ZERO_CHECK(applied > entry);
-    ZERO_CHECK_NEAR(applied, std::min(1.0f, entry + 0.2f), 0.02f); // 10 * 0.02, CC-quantized
+    ZERO_CHECK(applied > entry + 0.1f || applied == 1.0f);
+    ZERO_CHECK_NEAR(applied, p.macroValue(0), 0.01f); // what the panel shows, CC-quantized
     ZERO_CHECK_NEAR(engine->getParameter(5), applied, 1e-6f); // ANALOG macro 21 aliases E4 (id 5)
 
     // Preset load through the sink: applied via the validated loader only.
@@ -479,8 +485,8 @@ ZERO_TEST(Panel, SettingsEditAppliesLiveCommitsAndCancelRestores) {
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.settings().flip);
     ZERO_CHECK(p.consumeSettingsSave());
-    // BACK row leaves the screen (ENCODER, PERIOD and USB MODE sit in between).
-    for (int i = 0; i < 4; ++i) p.handleAction(PanelAction::Next);
+    // BACK, the last row, leaves the screen.
+    for (int i = static_cast<int>(SettingsRow::Flip); i < static_cast<int>(SettingsRow::Back); ++i) p.handleAction(PanelAction::Next);
     ZERO_CHECK(p.cursor() == static_cast<int>(SettingsRow::Back));
     p.handleAction(PanelAction::Select);
     ZERO_CHECK(p.screen() == PanelScreen::Home);

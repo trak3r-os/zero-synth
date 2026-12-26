@@ -34,15 +34,12 @@ typedef struct track {
     drw_vc_t wheel_v[NVOICE];   /* WHEEL per-voice state */
 } track_t;
 
-typedef struct fe_inst {
+struct fe_inst {
     track_t trk[NPART];
     uint32_t vage;
     int engine;                 /* FE_ENGINE_* */
     int32_t last_amp[NVOICE];   /* env Q15 at the previous block, per voice */
-    int32_t acc[CTL];           /* partial-quantum accumulator */
-    uint32_t acc_fill;
-    int32_t pitch16_cur[NVOICE];/* glide state (1/16 st) */
-} fe_inst_t;
+};
 
 #include "../../../third_party/felucca-engines/src/dsp.c"
 #include "../../../third_party/felucca-engines/src/eng_analog.c"
@@ -119,7 +116,6 @@ static void fe_voice_on(fe_inst_t* inst, int slot, uint8_t note, uint8_t vel, in
     v->stage = 1;
     v->age = ++inst->vage;
     v->pitch16 = v->pitch_cur = (int32_t)note * 16;
-    inst->pitch16_cur[slot] = (int32_t)note * 16;
     v->fine = fine;
     if (!sounding)
         v->env = v->env_out = 0;
@@ -152,23 +148,47 @@ void fe_note_off(fe_inst_t* inst, int slot)
         v->stage = 3;
 }
 
+void fe_kill_slot(fe_inst_t* inst, int slot)
+{
+    voice_t* v;
+    if (!inst || slot < 0 || slot >= NVOICE)
+        return;
+    v = &inst->trk[0].v[slot];
+    v->active = 0;
+    v->gate = 0;
+    v->stage = 0;
+    v->env = 0;
+    v->env_out = 0;
+    memset(v->ph, 0, sizeof v->ph);
+    memset(v->s, 0, sizeof v->s);
+    inst->last_amp[slot] = 0;
+}
+
 void fe_panic(fe_inst_t* inst)
 {
     int k;
-    if (!inst)
+    for (k = 0; k < NVOICE; k++)
+        fe_kill_slot(inst, k);
+}
+
+void fe_shift_phase(fe_inst_t* inst, int slot, uint32_t phase)
+{
+    voice_t* v;
+    if (!inst || slot < 0 || slot >= NVOICE)
         return;
-    for (k = 0; k < NVOICE; k++) {
-        voice_t* v = &inst->trk[0].v[k];
-        v->active = 0;
-        v->gate = 0;
-        v->stage = 0;
-        v->env = 0;
-        v->env_out = 0;
-        memset(v->s, 0, sizeof v->s);
-        inst->last_amp[k] = 0;
-        inst->pitch16_cur[k] = 0;
-    }
-    inst->acc_fill = 0;
+    v = &inst->trk[0].v[slot];
+    v->ph[0] += phase;
+    if (inst->engine == FE_ENGINE_NOISE)
+        return; /* its other two words are a register and a filter state */
+    v->ph[1] += phase;
+    v->ph[2] += phase;
+}
+
+void fe_set_note(fe_inst_t* inst, int slot, uint8_t note)
+{
+    if (!inst || slot < 0 || slot >= NVOICE)
+        return;
+    inst->trk[0].v[slot].note = note;
 }
 
 void fe_set_param(fe_inst_t* inst, int pidx, int16_t value)
@@ -229,102 +249,59 @@ static int32_t fe_env_tick(fe_inst_t* inst, voice_t* v)
     return v->env >> 9; /* Q15 */
 }
 
-uint32_t fe_active_voices(const fe_inst_t* inst)
+int fe_slot_active(const fe_inst_t* inst, int slot)
 {
-    uint32_t n = 0;
-    int k;
+    return inst && slot >= 0 && slot < NVOICE && inst->trk[0].v[slot].active;
+}
+
+void fe_begin_quantum(fe_inst_t* inst)
+{
+    const engine_t* e;
     if (!inst)
-        return 0;
-    for (k = 0; k < NVOICE; k++)
-        if (inst->trk[0].v[k].active)
-            ++n;
-    return n;
+        return;
+    e = fe_engine(inst->engine);
+    if (e && e->block)
+        e->block(&inst->trk[0]);
 }
 
-/* render one full CTL chunk into out; the chunk is then normalized in fixed
- * point so the sounding-voice sum peaks near 0.9 regardless of how many
- * voices are active — and identically for every caller block size, because
- * normalization happens per 32-frame quantum, not per caller block. */
-static void fe_render_chunk(fe_inst_t* inst, int32_t* out, int32_t bend16, int32_t cutoff_mod,
-                            int32_t shape_mod)
+int fe_render_slot(fe_inst_t* inst, int slot, int32_t* out, const fe_mod_t* mod, int32_t amp[2])
 {
-    track_t* t = &inst->trk[0];
-    const engine_t* e = fe_engine(inst->engine);
-    uint32_t k, act = 0;
-    if (e->block)
-        e->block(t);
-    memset(out, 0, CTL * sizeof(int32_t));
-    for (k = 0; k < NVOICE; k++) {
-        voice_t* v = &t->v[k];
-        vmod_t m;
-        int32_t a, base;
-        if (!v->active)
-            continue;
-        ++act;
-        a = fe_env_tick(inst, v);
-        if (e->amp)
-            /* LOFI's stepped envelope: replaces the ADSR curve as the voice
-             * amplitude and may end the voice itself (one-shot decay done) */
-            a = e->amp(t, v, a);
-        if (!v->active)
-            continue;
-        a = (int32_t)(((int64_t)a * v->vel) / 127); /* velocity -> level */
-        if (!v->active)
-            continue;
-        v->pitch16 = (int32_t)v->note * 16 + bend16;
-        inst->pitch16_cur[k] = v->pitch16;
-        base = pitch_inc((uint32_t)clamp(v->pitch16, 0, 2047));
-        memset(&m, 0, sizeof m);
-        m.pitch16 = v->pitch16;
-        m.inc = base + (uint32_t)((int32_t)(base >> 12) * v->fine);
-        m.fine = v->fine;
-        m.amp0 = inst->last_amp[k];
-        m.amp1 = a;
-        m.envq15 = a;
-        m.cutoff = cutoff_mod;
-        m.shape = (64 << 8) + shape_mod;
-        inst->last_amp[k] = a;
-        e->render(t, v, out, CTL, &m);
-    }
-    if (act) {
-        /* One voice peaks near 2*VOICE_FS = 48000 (Q15-ish). Scale the chunk
-         * sum so `act` voices peak near 0.9 * 32768:
-         *   gain(Q15) = 0.9 * 32768^2 / 48000 / act = 20132 / act
-         * applied as out[i] = (out[i] * gain) >> 15. */
-        int32_t gain = (int32_t)(20132ll / act); /* Q15 */
-        uint32_t i;
-        for (i = 0; i < CTL; i++)
-            out[i] = (int32_t)(((int64_t)out[i] * gain) >> 15);
-    }
-}
-
-uint32_t fe_render(fe_inst_t* inst, int32_t* out, uint32_t n, int32_t bend16, int32_t cutoff_mod,
-                   int32_t shape_mod)
-{
-    uint32_t done = 0, act;
-    if (!inst || !out)
+    const engine_t* e;
+    track_t* t;
+    voice_t* v;
+    vmod_t m;
+    int32_t a;
+    uint32_t base;
+    amp[0] = amp[1] = 0;
+    if (!inst || !fe_slot_active(inst, slot))
         return 0;
-    act = fe_active_voices(inst);
-    while (done < n) {
-        uint32_t space = CTL - inst->acc_fill;
-        uint32_t take = n - done < space ? n - done : space;
-        uint32_t i;
-        if (inst->acc_fill == 0 && take == CTL) {
-            fe_render_chunk(inst, out + done, bend16, cutoff_mod, shape_mod);
-            done += CTL;
-            continue;
-        }
-        /* buffer into the 32-frame quantum, preserving control timing */
-        if (inst->acc_fill == 0)
-            fe_render_chunk(inst, inst->acc, bend16, cutoff_mod, shape_mod);
-        for (i = 0; i < take; i++)
-            out[done + i] += inst->acc[inst->acc_fill + i];
-        inst->acc_fill += take;
-        done += take;
-        if (inst->acc_fill == CTL)
-            inst->acc_fill = 0;
-    }
-    return act;
+    e = fe_engine(inst->engine);
+    t = &inst->trk[0];
+    v = &t->v[slot];
+    a = fe_env_tick(inst, v);
+    if (e->amp)
+        /* LOFI's stepped envelope: replaces the ADSR curve as the voice
+         * amplitude and may end the voice itself (one-shot decay done) */
+        a = e->amp(t, v, a);
+    /* A voice that ends in this quantum still renders it, fading to zero. */
+    a = v->active ? (int32_t)(((int64_t)a * v->vel) / 127) : 0;
+    v->pitch16 = mod->pitch16;
+    v->fine = mod->fine;
+    base = pitch_inc((uint32_t)clamp(mod->pitch16, 0, 2047));
+    memset(&m, 0, sizeof m);
+    m.pitch16 = mod->pitch16;
+    m.inc = base + (uint32_t)((int32_t)(base >> 12) * mod->fine);
+    m.fine = mod->fine;
+    m.amp0 = inst->last_amp[slot];
+    m.amp1 = a;
+    m.envq15 = v->active ? a : m.amp0; /* the timbre holds still while the last quantum fades */
+    m.cutoff = mod->cutoff_mod;
+    m.shape = (64 << 8) + mod->shape_mod;
+    inst->last_amp[slot] = v->active ? a : 0;
+    e->render(t, v, out, CTL, &m);
+    amp[0] = m.amp0;
+    amp[1] = a;
+    return 1;
 }
 
 void fe_edit_desc(int engine, int idx, const char** label, int16_t* min, int16_t* max, int16_t* def)
@@ -359,6 +336,12 @@ const char* const* fe_edit_names(int engine, int idx)
     if (!e || idx < 0 || idx > 7)
         return 0;
     return e->edit[idx].names;
+}
+
+const char* fe_page_title(int engine, int page)
+{
+    const engine_t* e = fe_engine(engine);
+    return e && page >= 0 && page < 2 ? e->page_title[page] : 0;
 }
 
 const char* fe_engine_name(int engine)

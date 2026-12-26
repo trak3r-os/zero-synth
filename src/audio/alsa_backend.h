@@ -5,7 +5,9 @@
 #pragma once
 
 #include "audio/audio_backend.h"
+#include "audio/scope_tap.h"
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -41,6 +43,11 @@ public:
     }
     std::string name() const override { return "alsa"; }
 
+    // Decimated output and block peak for the panel (see scope_tap.h).
+    ScopeTap& scope() { return scope_; }
+    // Any thread: zero the xrun / late / clip counters at the next block.
+    void requestCounterReset() { resetRequested_.store(true, std::memory_order_release); }
+
     static std::vector<std::string> enumerateDevices();
 
     // Called once per block at the top of the audio loop, on the audio
@@ -69,6 +76,8 @@ private:
     AudioBackendStats stats_;
     LoadMeter meter_;                  // audio thread only
     AudioTelemetryChannel telemetry_;  // written by the audio thread, read by the panel
+    ScopeTap scope_;                   // same
+    std::atomic<bool> resetRequested_{false};
     std::function<void()> blockHook_;
 };
 

@@ -7,6 +7,21 @@
 namespace zero::link {
 
 namespace {
+// Writes a snapshot into an engine. Parameters the snapshot does not carry
+// (saved by an older version) go to their defaults. No allocation: the same
+// function runs on the control and on the audio thread.
+void applySnapshotParams(const LinkSnapshot& snap, SynthEngine& engine) {
+    for (const ParameterDescriptor& d : engine.parameterDescriptors()) {
+        bool present = false;
+        for (const auto& kv : snap.params)
+            if (kv.first == d.id) { present = true; break; }
+        if (!present) engine.setParameter(d.id, mapRealToNormalized(d, d.defaultValue));
+    }
+    for (const auto& kv : snap.params) engine.setParameter(kv.first, kv.second);
+}
+} // namespace
+
+namespace {
 
 // FNV-1a over the payload, for idempotent-restore detection.
 std::uint64_t hashPayload(const std::vector<std::uint8_t>& p) {
@@ -362,7 +377,7 @@ LinkSession::LinkSession(EngineRegistry& registry, std::string deviceId, double 
                     if (snap.engineId != currentEngineId_) {
                         auto e = registry_.create(snap.engineId);
                         if (!e || !e->initialize(sampleRate_, maxBlockSize_)) return false;
-                        for (const auto& kv : snap.params) e->setParameter(kv.first, kv.second);
+                        applySnapshotParams(snap, *e);
                         st->engine = std::move(e);
                     }
                     // The endpoint refuses a second restore while one is
@@ -446,7 +461,7 @@ bool LinkSession::applyStaged(SynthEngine& current, SynthEngine*& swapTo) {
     if (st->engine) {
         swapTo = st->engine.get();
     } else if (st->snapshot.engineId == current.info().id) {
-        for (const auto& kv : st->snapshot.params) current.setParameter(kv.first, kv.second);
+        applySnapshotParams(st->snapshot, current);
     } else {
         st->failed = true; // mismatched engine and no prepared replacement: patch left intact
     }

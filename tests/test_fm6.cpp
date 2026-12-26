@@ -75,7 +75,7 @@ ZERO_TEST(Fm6, RegistrationAndDescriptors) {
     auto e = makeFm6();
     ZERO_CHECK(e != nullptr);
     ZERO_CHECK(e->info().id == "fm6");
-    ZERO_CHECK(e->info().maxVoices == 6);
+    ZERO_CHECK(e->info().maxVoices == 10);
     // More than 32 parameters, and ids above 65535 (32-bit ParameterId space).
     ZERO_CHECK(e->parameterDescriptors().size() > 32);
     ParameterId maxId = 0;
@@ -162,6 +162,10 @@ ZERO_TEST(Fm6, TwoInstancesAreIndependent) {
     // Algorithm 31 makes every operator a carrier, so op 0's ratio sets pitch.
     a->setParameter(fm6_param::kAlg, 1.0f); // ALG 32 (index 31)
     b->setParameter(fm6_param::kAlg, 1.0f);
+    for (int op = 1; op < 6; ++op) { // only op 0 sounds; the default patch uses all six
+        a->setParameter(fm6_param::opParam(op, fm6_param::kOpLevel), 0.0f);
+        b->setParameter(fm6_param::opParam(op, fm6_param::kOpLevel), 0.0f);
+    }
     const float norm1 = (1.0f - 0.5f) / (16.0f - 0.5f);
     const float norm2 = (2.0f - 0.5f) / (16.0f - 0.5f);
     a->setParameter(fm6_param::opParam(0, fm6_param::kOpRatio), norm1); // 1.0x
@@ -183,6 +187,20 @@ ZERO_TEST(Fm6, TwoInstancesAreIndependent) {
         b->process(lb.data(), rb.data(), 64);
     }
     ZERO_CHECK(peakOf(la, 0) > 1e-3f && peakOf(lb, 0) > 1e-3f);
+}
+
+ZERO_TEST(Fm6, OperatorRatiosAreExact) {
+    // The vendored coarse table is linear (0.5, 1, 2, 3...), not powers of two.
+    for (const float ratio : {0.5f, 1.0f, 3.0f, 4.0f, 5.4f, 8.0f, 12.0f, 16.0f}) {
+        auto e = makeFm6();
+        ZERO_CHECK(e);
+        e->setParameter(fm6_param::kAlg, 1.0f); // ALG 32: every operator is a carrier
+        for (int op = 1; op < 6; ++op) e->setParameter(fm6_param::opParam(op, fm6_param::kOpLevel), 0.0f);
+        e->setParameter(fm6_param::opParam(0, fm6_param::kOpRatio), (ratio - 0.5f) / (16.0f - 0.5f));
+        const auto x = renderNote(*e, 57, 1.0f, 22050, 128);
+        const double f = measureFreq(x, 4410, 20000);
+        ZERO_CHECK_NEAR(f, 220.0 * ratio, 3.0 + 220.0 * ratio * 0.002); // counting periods resolves about 3 Hz
+    }
 }
 
 ZERO_TEST(Fm6, BlockSizeIndependence) {

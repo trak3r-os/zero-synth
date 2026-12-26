@@ -1,96 +1,135 @@
-// ZERO-OS — LADDER MONO engine: Moog-style monophonic bass/lead voice.
-// Two band-limited oscillators (saw + pulse/saw mix) plus a third detuned
-// oscillator in the DETUNE wave mode, a sub octave, portamento with
-// continuous phase through legato, last-note priority with a held-note
-// stack. Driven mixer into a bounded nonlinear four-pole resonant low-pass
-// ladder with amp and filter contours and keyboard tracking.
-// Macros (stable IDs 21..24): CUTOFF / RESONANCE / DRIVE / GLIDE.
-// CC 1 = vibrato depth, CC 64 sustain, CC 120/123 panic.
+// ZERO-OS — LADDER MONO engine: three-oscillator monophonic bass / lead synth
+// in the tradition of the first American stage monosynths. Original DSP.
+//
+//   OSC 1 (+ sub), OSC 2 (hard sync to 1), OSC 3 (audio or LFO), noise
+//     -> mixer that overdrives the filter, output-to-input feedback loop
+//     -> 24 dB transistor ladder with saturation in every stage; SPACING and
+//        WIDTH switch in a second one for a stereo pair
+//     -> loudness contour
+//
+// Everything up to the filter runs 2x oversampled. OSC 3 and/or noise modulate
+// pitch and cutoff, at audio rate when OSC 3 is in an audible range.
+// Glide keeps the oscillator phases running; last-note priority with a held
+// note stack (VaEngineBase). Macros 21..24: CUTOFF / RESO / DRIVE / GLIDE.
+// CC 1 = vibrato, channel pressure opens the filter.
 #pragma once
 
-#include "core/engine.h"
-#include "dsp/envelope.h"
-#include "dsp/oscillator.h"
-#include "dsp/smoother.h"
-
-#include <array>
-#include <vector>
+#include "dsp/va_classic.h"
+#include "engines/va_engine_base.h"
 
 namespace zero {
 
 namespace ladder_param {
-constexpr ParameterId kWave = 1;      // enum: 0 SAW, 1 PULSE, 2 SAW+PLS, 3 DETUNE
-constexpr ParameterId kOscMix = 2;    // saw/pulse balance 0..1
-constexpr ParameterId kSub = 3;       // sub-octave mix 0..1
+// Ids 1..12 and 21..24 exist since the first version: presets and TRACK3R songs
+// store them normalized, so range, curve and option spacing must not change.
+constexpr ParameterId kWave = 1;      // 10 options; 0, 1/3, 2/3, 1 = SAW, PULSE, SAW+PLS, DETUNE
+constexpr ParameterId kOscMix = 2;    // saw/pulse balance of SAW+PLS
+constexpr ParameterId kSub = 3;       // sine one octave below OSC 1
 constexpr ParameterId kCutoff = 4;    // Hz
-constexpr ParameterId kResonance = 5; // 0..0.95
-constexpr ParameterId kDrive = 6;     // 0..1
-constexpr ParameterId kFiltEnv = 7;   // filter contour amount 0..1
-constexpr ParameterId kKTrack = 8;    // keyboard tracking 0..1
+constexpr ParameterId kResonance = 5; // 0..0.95, oscillates from ~0.85
+constexpr ParameterId kDrive = 6;     // mixer gain into the ladder, level compensated
+constexpr ParameterId kFiltEnv = 7;   // filter contour amount
+constexpr ParameterId kKTrack = 8;    // 1 = the cutoff follows the keyboard
 constexpr ParameterId kAttack = 9;    // s
 constexpr ParameterId kDecay = 10;    // s
-constexpr ParameterId kSustain = 11;  // 0..1
+constexpr ParameterId kSustain = 11;
 constexpr ParameterId kVolume = 12;
-constexpr ParameterId kMacroCutoff = 21;  // cutoff scale 0..1 (live)
-constexpr ParameterId kMacroResonance = 22; // 0..0.95 (live)
-constexpr ParameterId kMacroDrive = 23;   // 0..1 (live)
-constexpr ParameterId kMacroGlide = 24;   // portamento 0..2 s (next note)
+constexpr ParameterId kRange1 = 13;   // 32' 16' 8' 4' 2'
+constexpr ParameterId kDrift = 14;
+constexpr ParameterId kWave2 = 15;
+constexpr ParameterId kRange2 = 16;
+constexpr ParameterId kSemi2 = 17;
+constexpr ParameterId kFine2 = 18;    // cents
+constexpr ParameterId kSync = 19;     // OSC 2 hard-synced to OSC 1
+constexpr ParameterId kWave3 = 20;
+constexpr ParameterId kMacroCutoff = 21;  // cutoff scale on top of CUTOFF
+constexpr ParameterId kMacroResonance = 22;
+constexpr ParameterId kMacroDrive = 23;
+constexpr ParameterId kMacroGlide = 24;   // portamento time constant 0..2 s
+constexpr ParameterId kRange3 = 25;   // LO 32' 16' 8' 4' 2'
+constexpr ParameterId kSemi3 = 26;
+constexpr ParameterId kFine3 = 27;
+constexpr ParameterId kKeys3 = 28;    // OSC 3 follows the keyboard
+constexpr ParameterId kLoRate = 29;   // Hz, OSC 3 rate in LO
+constexpr ParameterId kLevel1 = 30;
+constexpr ParameterId kLevel2 = 31;
+constexpr ParameterId kLevel3 = 32;
+constexpr ParameterId kNoise = 33;
+constexpr ParameterId kNoiseColor = 34;
+constexpr ParameterId kFeedback = 35; // output back into the mixer
+constexpr ParameterId kModMix = 36;   // OSC 3 .. noise
+constexpr ParameterId kPitchMod = 37;
+constexpr ParameterId kFiltMod = 38;
+constexpr ParameterId kVibRate = 39;  // Hz, mod-wheel vibrato
+constexpr ParameterId kSlope = 40;    // 24 / 18 / 12 / 6 dB per octave
+constexpr ParameterId kVelCut = 41;
+constexpr ParameterId kContour = 42;  // AS AMP: the filter follows ATTACK..RELEASE; OWN: F ATTACK..
+constexpr ParameterId kFAttack = 43;
+constexpr ParameterId kFDecay = 44;
+constexpr ParameterId kFSustain = 45;
+constexpr ParameterId kFRelease = 46;
+constexpr ParameterId kRelease = 47;
+constexpr ParameterId kVelocity = 48; // velocity -> loudness
+constexpr ParameterId kGlide = 49;    // same value as the GLIDE macro
+constexpr ParameterId kGlideMode = 50;
+constexpr ParameterId kTrigger = 51;
+constexpr ParameterId kSpacing = 52;  // two ladders, left and right cutoff up to 2 octaves apart
+constexpr ParameterId kWidth = 53;    // OSC 2 to the left ladder, OSC 3 to the right one
+constexpr ParameterId kEnvOsc2 = 54;  // filter contour to the pitch of OSC 2: sync sweeps
+constexpr ParameterId kEnvPitch = 55; // filter contour to all pitches: zaps and kicks
 } // namespace ladder_param
 
-class LadderMonoEngine final : public SynthEngine {
+class LadderMonoEngine final : public VaEngineBase {
 public:
     LadderMonoEngine();
 
-    bool initialize(double sampleRate, unsigned int maxBlockSize) override;
-    void reset() override;
-    void noteOn(int note, float velocity, std::uint32_t sampleOffset = 0) override;
-    void noteOff(int note, std::uint32_t sampleOffset = 0) override;
-    void handleEvent(const MidiEvent& event) override;
-    void setParameter(ParameterId id, float normalizedValue) override;
-    float getParameter(ParameterId id) const override;
-    const std::vector<ParameterDescriptor>& parameterDescriptors() const override {
-        return params_.descriptors();
-    }
-    const EngineInfo& info() const override { return info_; }
-    void process(float* left, float* right, unsigned int frames) override;
-    unsigned int activeVoiceCount() const override { return stackSize_ == 0 && !ampEnv_.active() ? 0u : 1u; }
+protected:
+    bool onInitialize() override;
+    void onReset() override;
+    void onParameter(unsigned index) override;
+    void onControl() override;
+    void voiceStart(unsigned v, int note, float velocity, bool legato) override;
+    void voiceRelease(unsigned v) override;
+    void voiceKill(unsigned v) override;
+    bool voiceActive(unsigned) const override { return active_; }
+    void voiceControl(unsigned v) override;
+    void voiceRender(unsigned v, float* l, float* r, unsigned n) override;
 
 private:
-    static constexpr unsigned int kMaxStack = 8;
-    static constexpr unsigned int kPoles = 4;
+    struct Index { // dense parameter indices
+        unsigned wave, oscMix, sub, range1, drift, wave2, range2, semi2, fine2, sync, wave3, range3, semi3, fine3,
+            keys3, loRate, level1, level2, level3, noise, color, feedback, drive, modMix, pitchMod, filtMod, vibRate,
+            cutoff, reson, slope, filtEnv, ktrack, velCut, contour, fA, fD, fS, fR, a, d, s, r, velocity, volume,
+            glide, glideMode, trigger, macroCutoff, spacing, width,
+            envOsc2, envPitch;
+    } ix_{};
 
-    EngineInfo info_;
-    ParameterSet params_;
+    void updateEnvelopes();
 
-    Oscillator oscA_;    // saw
-    Oscillator oscB_;    // pulse (mixed by OSC MIX)
-    Oscillator oscC_;    // detuned third (DETUNE mode)
-    Oscillator sub_;
-    AdsrEnvelope ampEnv_;
-    AdsrEnvelope filtEnv_;
-    std::array<float, kPoles> ladder_{}; // four one-pole low-pass states
-    float currentFreq_ = 0.0f;
-    float targetFreq_ = 0.0f;
-    float velocity_ = 0.0f;
-    int pitchBend_ = 0;
-    float vibratoPhase_ = 0.0f;
-    float vibratoRamp_ = 0.0f;
-    float modWheel_ = 0.0f; // CC 1
-    bool sustain_ = false;
+    dsp::ClassicOsc osc1_, osc1b_, osc2_, osc3_, sub_; // 1b: second saw of DETUNE
+    struct Channel {
+        dsp::TransistorLadder ladder;
+        dsp::HalfbandDecimator decim;
+        dsp::OnePole hp; // removes the offset of the asymmetric drive
+        void reset() { ladder.reset(); decim.reset(); hp.reset(); }
+    } ch_[2];
+    dsp::PinkNoise pink_;
+    dsp::NoiseGen rng_;
+    dsp::AnalogEnv ampEnv_, filtEnv_;
+    dsp::Lfo drift_[3], vib_;
 
-    std::array<int, kMaxStack> noteStack_{};
-    std::array<bool, kMaxStack> pedaled_{};
-    unsigned int stackSize_ = 0;
+    bool active_ = false, held_ = false, sounded_ = false;
+    float note_ = 60.0f, pitch_ = 60.0f; // target and gliding pitch, semitones
+    float velocity_ = 1.0f, velNow_ = 1.0f; // struck and slewed (a retrigger must not step)
 
-    OnePoleSmoother smCutoff_, smResonance_, smDrive_, smGlide_;
-    std::vector<float> blockBuffer_;
-    double sampleRate_ = 44100.0;
-    float masterVolume_ = 0.8f;
-
-    float stackTopFrequency() const;
-    void pushNote(int note);
-    void removeNote(int note);
-    float ladderLowpass(float in, float cutoffHz, float resonance);
+    // Per-tick state used by the renderer.
+    dsp::Ramp f_[2], k_, amp_, gain_, scale_, l1_, l1b_, l2_, l3_, ls_, ln_, fb_, bias_, width_;
+    float pitchTune_ = 1.0f, pitchMean_ = 1.0f; // undo the pitch rise of exponential FM
+    struct { float depth = -1.0f; int wave = -1; } tuned_; // what pitchMean_ was computed for
+    float pitchDepth_ = 0.0f, filtDepth_ = 0.0f, modMix_ = 0.0f;
+    float out_ = 0.0f, mod3_ = 0.0f;
+    unsigned pole_ = 3;
+    bool syncOn_ = false, audioMod_ = false, stereo_ = false;
 };
 
 } // namespace zero

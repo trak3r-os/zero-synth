@@ -1,11 +1,11 @@
 #include "ui/panel_model.h"
 
-#include "presets/preset.h"
+#include "ui/user_presets.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <dirent.h>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -13,29 +13,21 @@
 namespace zero::ui {
 
 namespace {
+// Panel worker polls (20 ms each).
+constexpr unsigned kMirrorHoldPolls = 15; // three mirror passes of the largest engine
+constexpr unsigned kQuietPolls = 15;
+constexpr unsigned kExactPolls = 12;
+constexpr std::uint64_t kLampMs = 120, kToastMs = 1600, kOverlayMs = 1300;
+constexpr std::uint64_t kSettleMs = 250; // rest before a slow job starts, so that no animation stutters
+constexpr unsigned kFilesPerSlice = 4;   // presets read between two frames
+constexpr float kUnclockedSpeed = 4.0f; // 0.02 per step for hosts without a clock
+
 std::string readText(const std::string& path) {
     std::ifstream f(path);
     if (!f) return "";
     std::ostringstream ss;
     ss << f.rdbuf();
     return ss.str();
-}
-
-std::string formatReal(const ParameterDescriptor& d, float normalized) {
-    float real = mapNormalizedToReal(d, normalized);
-    char buf[48];
-    if (d.type == ParameterType::Enumerated) {
-        int idx = static_cast<int>(std::lround(real));
-        if (idx >= 0 && static_cast<size_t>(idx) < d.options.size())
-            std::snprintf(buf, sizeof(buf), "%s", d.options[idx].c_str());
-        else
-            std::snprintf(buf, sizeof(buf), "%d", idx);
-    } else if (d.unit == "Hz" || d.unit == "s") {
-        std::snprintf(buf, sizeof(buf), "%.4g %s", static_cast<double>(real), d.unit.c_str());
-    } else {
-        std::snprintf(buf, sizeof(buf), "%.3f", static_cast<double>(real));
-    }
-    return buf;
 }
 
 std::string bar(float v, int width = 10) {
@@ -73,57 +65,92 @@ std::string formatDbfs(float dbfs, bool hasSignal) {
     if (s.size() > 6) s = std::string(buf) + "dB"; // keep the row within 16 cols
     return s;
 }
+
+// Every unit and every boot rolls other sounds.
+std::uint32_t clockSeed() {
+    const auto ticks = std::chrono::system_clock::now().time_since_epoch().count() ^
+                       std::chrono::steady_clock::now().time_since_epoch().count();
+    return static_cast<std::uint32_t>(ticks) ^ static_cast<std::uint32_t>(ticks >> 32);
+}
 } // namespace
+
+const std::string PanelModel::kNothing;
 
 PanelModel::PanelModel(EngineRegistry& registry, const std::string& presetsRoot,
                        double sampleRate, unsigned int maxBlockSize)
     : registry_(registry), presetsRoot_(presetsRoot), sampleRate_(sampleRate),
-      maxBlockSize_(maxBlockSize) {
-    engineIds_ = registry_.engineIds();
-    if (!engineIds_.empty()) selectEngine(engineIds_.front());
+      maxBlockSize_(maxBlockSize), cards_(buildEngineCatalog(registry)), roller_(clockSeed()) {
+    for (const EngineCard& c : cards_) engineIds_.push_back(c.id);
+    const auto ids = registry_.engineIds();
+    if (!ids.empty()) selectEngine(ids.front());
 }
+
+// ---- engine -------------------------------------------------------------------------
 
 bool PanelModel::selectEngine(const std::string& id) {
     auto e = registry_.create(id);
     if (!e) return false;
     if (!e->initialize(sampleRate_, maxBlockSize_)) return false;
-    ownedEngine_ = std::move(e);
-    engine_ = ownedEngine_.get();
-    adopted_.store(engine_, std::memory_order_release);
-    pendingEngineId_.clear();
-    presetName_ = "(factory)";
-    presetPath_.clear();
-    previewDirty_ = false;
-    screen_ = PanelScreen::Home;
-    cursor_ = 0;
-    editing_ = false;
-    settingsEditing_ = false;
-    rebuildMacros();
-    refreshPresetList();
+    SynthEngine* fresh = e.get();
+    adopt(fresh);
+    ownedEngine_ = std::move(e); // the previous one goes only after nothing points at it
     return true;
 }
 
 void PanelModel::adoptExternalEngine(SynthEngine* e) {
     if (!e) return;
+    adopt(e);
     ownedEngine_.reset();
-    engine_ = e; // non-owning
-    adopted_.store(e, std::memory_order_release);
+}
+
+void PanelModel::adopt(SynthEngine* e) {
+    // Greet an engine that comes from elsewhere (LINK, program change). One that was chosen here has
+    // had its greeting already.
+    const bool greet = clocked_ && engine_ && e->info().id != engineInfo_.id && e->info().id != pendingEngineId_;
+    roller_.release(); // it bred for the previous engine
+    history_.clear();
+    sectionsTried_ = landed_ = pageRolled_ = false;
+    randomCursor_ = 0;
+    engine_ = e;
+    engineInfo_ = e->info();
+    if (greet) showCard(engineInfo_.id);
+    descriptors_ = e->parameterDescriptors();
+    pages_ = buildParamPages(descriptors_);
+    macroIndex_.clear();
+    for (unsigned i = 0; i < descriptors_.size(); ++i)
+        if (descriptors_[i].id >= 21 && descriptors_[i].id <= 24) macroIndex_.push_back(i);
+    std::sort(macroIndex_.begin(), macroIndex_.end(),
+              [&](unsigned a, unsigned b) { return descriptors_[a].id < descriptors_[b].id; });
+    values_.clear();
+    for (const ParameterDescriptor& d : descriptors_) values_.push_back(mapRealToNormalized(d, d.defaultValue));
+    clearPending();
+    mirrorPass_ = 0;
+    mirrorHoldPolls_ = 0;
+    quietPolls_ = kQuietPolls;
+    if (mirror_) readMirror(values_);
+
     pendingEngineId_.clear();
     presetName_ = "(factory)";
     presetPath_.clear();
-    previewDirty_ = false;
-    screen_ = PanelScreen::Home;
-    cursor_ = 0;
+    category_.clear();
+    edited_ = rolled_ = false;
+    previewDirty_ = previewed_ = cursorToCurrent_ = false;
+    entry_ = Entry{};
     editing_ = false;
     settingsEditing_ = false;
-    rebuildMacros();
+    macroOverlay_ = -1;
+    soundPage_ = 0;
+    goHome();
     refreshPresetList();
+    adopted_.store(e, std::memory_order_release); // last: from here on the previous engine is out of reach
 }
 
 bool PanelModel::applyPostedEngine() {
     bool changed = false;
     if (engineRequestFailed_.exchange(false, std::memory_order_acquire) && !pendingEngineId_.empty()) {
         pendingEngineId_.clear(); // the host kept the engine that is playing
+        cardId_.clear();
+        showToast("ENGINE FAILED", true);
         changed = true;
     }
     SynthEngine* e = postedEngine_.exchange(nullptr, std::memory_order_acquire);
@@ -132,69 +159,101 @@ bool PanelModel::applyPostedEngine() {
     return true;
 }
 
-std::string PanelModel::currentEngineId() const {
-    return engine_ ? engine_->info().id : std::string();
+const EngineCard* PanelModel::cardFor(const std::string& id) const {
+    for (const EngineCard& c : cards_)
+        if (c.id == id) return &c;
+    return nullptr;
 }
 
-void PanelModel::rebuildMacros() {
-    macroIds_.clear();
-    pending_ = {};
-    if (!engine_) return;
-    for (const auto& d : engine_->parameterDescriptors())
-        if (d.id >= 21 && d.id <= 24) macroIds_.push_back(d.id);
-    std::sort(macroIds_.begin(), macroIds_.end());
+void PanelModel::setParamMirror(const ParamMirror* mirror) {
+    mirror_ = mirror;
+    mirrorPass_ = 0;
+    if (mirror_ && engine_) readMirror(values_);
 }
+
+// ---- presets ------------------------------------------------------------------------
 
 void PanelModel::refreshPresetList() {
-    presetNames_.clear();
-    presetPaths_.clear();
-    if (!engine_) return;
-    std::string dir = presetsRoot_ + "/" + engine_->info().id;
-    DIR* d = opendir(dir.c_str());
-    if (!d) return;
-    while (dirent* ent = readdir(d)) {
-        std::string name = ent->d_name;
-        if (name.size() > 5 && name.substr(name.size() - 5) == ".json") {
-            presetNames_.push_back(name.substr(0, name.size() - 5));
-            presetPaths_.push_back(dir + "/" + name);
-        }
+    if (engine_) presetList_.begin(engineInfo_.id, presetsRoot_, userRoot_);
+}
+
+const std::vector<PresetEntry>& PanelModel::presets() const {
+    while (!presetList_.step(64)) {}
+    return presetList_.entries();
+}
+
+std::vector<std::string> PanelModel::presetNames() const {
+    std::vector<std::string> out;
+    for (const PresetEntry& e : presets()) out.push_back(e.file);
+    return out;
+}
+
+std::vector<std::string> PanelModel::presetPaths() const {
+    std::vector<std::string> out;
+    for (const PresetEntry& e : presets()) out.push_back(e.path);
+    return out;
+}
+
+void PanelModel::setUserPresetRoot(const std::string& root) {
+    userRoot_ = root;
+    refreshPresetList();
+}
+
+bool PanelModel::currentPresetIsUser() const {
+    return !userRoot_.empty() && presetPath_.size() > userRoot_.size() + 1 &&
+           presetPath_.compare(0, userRoot_.size(), userRoot_) == 0 && presetPath_[userRoot_.size()] == '/';
+}
+
+// The one way a whole sound reaches the engine: validated and resolved here,
+// applied here (no host) or by the audio thread (command sink).
+bool PanelModel::sendPreset(const Preset& preset, const std::string& text) {
+    auto patch = std::make_shared<PatchValues>();
+    std::string err;
+    if (!buildPatchValues(preset, descriptors_, *patch, err)) {
+        std::fprintf(stderr, "[zero-os] panel: preset '%s' not loaded: %s\n", preset.name.c_str(), err.c_str());
+        return false;
     }
-    closedir(d);
-    std::sort(presetNames_.begin(), presetNames_.end());
-    // Keep paths aligned with sorted names.
-    std::vector<std::string> sortedPaths;
-    for (const auto& n : presetNames_) sortedPaths.push_back(dir + "/" + n + ".json");
-    presetPaths_ = sortedPaths;
+    clearPending();
+    if (commandSink_) {
+        for (unsigned i = 0; i < patch->count; ++i)
+            for (std::size_t k = 0; k < descriptors_.size(); ++k)
+                if (descriptors_[k].id == patch->id[i]) { values_[k] = patch->value[i]; break; }
+        mirrorHoldPolls_ = kMirrorHoldPolls;
+        quietPolls_ = kMirrorHoldPolls + kQuietPolls;
+        PanelCommand cmd;
+        cmd.type = PanelCommand::Type::LoadPreset;
+        cmd.presetText = text;
+        cmd.patch = std::move(patch);
+        commandSink_(cmd);
+    } else {
+        patch->applyTo(*engine_);
+    }
+    return true;
 }
 
 bool PanelModel::loadPreset(unsigned int index) {
-    if (!engine_ || index >= presetPaths_.size()) return false;
-    std::string text = readText(presetPaths_[index]);
+    if (!engine_ || index >= presets().size()) return false;
+    const std::string path = presets()[index].path, text = readText(path);
     Preset p;
     std::string err;
     if (!presetFromJson(text, p, err)) return false;
-    // Same validated loader as the daemon and renderer: reject a mismatched
-    // engine id before any parameter is applied.
-    if (p.engineId != engine_->info().id) return false;
-    if (commandSink_) {
-        // Hosts running an audio worker route the write through the same
-        // command path as MIDI; the sink applies it on the audio thread.
-        commandSink_(PanelCommand{PanelCommand::Type::LoadPreset, 0, 0.0f, text, ""});
-    } else {
-        if (!loadPresetIntoEngine(text, *engine_, err)) return false;
-    }
+    // Same rule as the daemon and the renderer: never apply a preset of
+    // another engine, whose parameter ids mean different things.
+    if (p.engineId != engineInfo_.id) return false;
+    if (!sendPreset(p, text)) return false;
     presetName_ = p.name;
-    presetPath_ = presetPaths_[index];
-    rebuildMacros();
+    presetPath_ = path;
+    category_ = p.category;
+    edited_ = rolled_ = false;
     return true;
 }
 
 void PanelModel::settlePreview() {
     if (!previewDirty_) return;
     previewDirty_ = false;
-    if (screen_ == PanelScreen::Preset && cursor_ >= 0 &&
-        static_cast<size_t>(cursor_) < presetPaths_.size() && presetPaths_[cursor_] != presetPath_)
-        loadPreset(static_cast<unsigned int>(cursor_));
+    if (screen_ == PanelScreen::Preset && cursor_ >= 0 && static_cast<size_t>(cursor_) < presets().size() &&
+        presets()[static_cast<std::size_t>(cursor_)].path != presetPath_)
+        previewed_ = loadPreset(static_cast<unsigned int>(cursor_)) || previewed_;
 }
 
 void PanelModel::pollPreview() {
@@ -202,89 +261,516 @@ void PanelModel::pollPreview() {
     if (++previewIdlePolls_ >= kPreviewSettlePolls) settlePreview();
 }
 
+// Everything the engine plays right now, as a preset. False while the values
+// are not known yet: rather no file than a wrong one.
+bool PanelModel::captureSound(const std::string& name, Preset& out) const {
+    if (!engine_ || (mirror_ && !mirror_->covers(engine_))) return false;
+    out = Preset{};
+    out.name = name;
+    out.engineId = engineInfo_.id;
+    out.category = category_;
+    for (unsigned i = 0; i < descriptors_.size(); ++i) {
+        const float v = paramValue(i);
+        if (!(v >= 0.0f && v <= 1.0f)) return false;
+        out.parameters[descriptors_[i].id] = v;
+    }
+    return true;
+}
+
+bool PanelModel::restoreEntrySound() {
+    if (entry_.captured && sendPreset(entry_.sound, presetToJson(entry_.sound))) {
+        presetName_ = entry_.name;
+        presetPath_ = entry_.path;
+        category_ = entry_.sound.category;
+        edited_ = entry_.edited;
+        rolled_ = entry_.rolled;
+        return true;
+    }
+    const int listed = presetList_.find(entry_.path);
+    return listed >= 0 && loadPreset(static_cast<unsigned int>(listed));
+}
+
+SaveRows PanelModel::saveRows() const {
+    SaveRows rows;
+    rows.count = currentPresetIsUser() ? 3 : 1;
+    return rows;
+}
+
+// Where "save as new" would write, and under which name.
+void PanelModel::findSaveTarget() {
+    UserPresetFile next;
+    saveTarget_.clear();
+    savePath_.clear();
+    if (!nextUserPreset(userRoot_, engineInfo_.id, next)) return;
+    saveTarget_ = rolled_ ? presetName_ : next.name; // a rolled sound has a name of its own already
+    savePath_ = next.path;
+}
+
+bool PanelModel::saveTo(const std::string& path, const std::string& name) {
+    Preset p;
+    if (path.empty()) {
+        showToast(userRoot_.empty() ? "NO STORAGE" : "ALL 99 USED", true);
+        return false;
+    }
+    if (!captureSound(name, p)) {
+        showToast("NOT READY", true); // the live values have not reached the panel yet
+        return false;
+    }
+    std::string err;
+    if (!writePresetFile(path, p, err)) {
+        std::fprintf(stderr, "[zero-os] panel: preset not saved: %s\n", err.c_str());
+        showToast("SAVE FAILED", true);
+        return false;
+    }
+    if (presetList_.ready()) {
+        const std::size_t slash = path.rfind('/') + 1;
+        presetList_.put({path.substr(slash, path.size() - slash - 5), path, name, PresetList::kUser});
+    }
+    presetName_ = name;
+    presetPath_ = path;
+    edited_ = rolled_ = false;
+    showToast("SAVED " + name);
+    return true;
+}
+
+void PanelModel::deleteCurrent() {
+    std::string err;
+    const std::string name = presetName_;
+    if (!deleteUserPreset(userRoot_, presetPath_, err)) {
+        std::fprintf(stderr, "[zero-os] panel: preset not deleted: %s\n", err.c_str());
+        showToast("DELETE FAILED", true);
+        return;
+    }
+    presetList_.remove(presetPath_);
+    presetPath_.clear(); // the sound keeps playing, it just has no file any more
+    presetName_ = "(unsaved)";
+    edited_ = false;
+    goHome();
+    showToast("DELETED " + name);
+}
+
+// ---- random -------------------------------------------------------------------------
+
+RandomChoice PanelModel::randomChoice(int index) const {
+    const int sections = static_cast<int>(roller_.sections().size());
+    if (index < 3) return static_cast<RandomChoice>(std::max(0, index));
+    if (index < 3 + sections) return RandomChoice::Section;
+    return index == 3 + sections ? RandomChoice::Undo : RandomChoice::Save;
+}
+
+const char* PanelModel::randomChoiceName(int index) const {
+    switch (randomChoice(index)) {
+    case RandomChoice::New: return "NEW";
+    case RandomChoice::Mutate: return "MUTATE";
+    case RandomChoice::Wild: return "WILD";
+    case RandomChoice::Section: return roller_.sections()[static_cast<std::size_t>(index - 3)].c_str();
+    case RandomChoice::Undo: return "UNDO";
+    case RandomChoice::Save: return "SAVE";
+    }
+    return "";
+}
+
+bool PanelModel::startRoll(SoundRoller::Mode mode, const std::string& section) {
+    if (!engine_ || !pendingEngineId_.empty() || roller_.busy()) return false;
+    if (!captureSound(presetName_, beforeRoll_.sound)) {
+        showToast("NOT READY", true);
+        return false;
+    }
+    beforeRoll_.name = presetName_;
+    beforeRoll_.path = presetPath_;
+    beforeRoll_.edited = edited_;
+    beforeRoll_.rolled = rolled_;
+    roller_.setSource(engineInfo_.id, presetPaths());
+    roller_.start(mode, beforeRoll_.sound.parameters, section);
+    rollStart_ = now_;
+    dieFace_ = 1 + (dieFace_ + 1 + static_cast<int>(clockSeed() % 4u)) % 6; // never the same face twice
+    return true;
+}
+
+void PanelModel::finishRoll(bool ok) {
+    Preset next;
+    next.name = roller_.name();
+    next.engineId = engineInfo_.id;
+    for (const auto& write : roller_.result()) next.parameters[write.first] = write.second;
+    if (!ok || !sendPreset(next, presetToJson(next))) {
+        showToast("ROLL FAILED", true);
+        return;
+    }
+    history_.push(std::move(beforeRoll_));
+    beforeRoll_ = SoundMemory{};
+    landed_ = true;
+    landedAt_ = now_;
+    if (roller_.mode() == SoundRoller::Mode::Section) {
+        edited_ = true; // still the same sound, with another filter, envelope...
+        if (screen_ == PanelScreen::Sound) {
+            showToast(roller_.section() + " ROLLED");
+            pageRolled_ = true;
+        }
+        return;
+    }
+    presetName_ = roller_.name();
+    presetPath_.clear();
+    category_.clear();
+    edited_ = false;
+    rolled_ = true;
+}
+
+void PanelModel::undoRoll() {
+    SoundMemory last;
+    if (!history_.pop(last)) {
+        showToast("NOTHING TO UNDO", true);
+        return;
+    }
+    if (!sendPreset(last.sound, presetToJson(last.sound))) return;
+    presetName_ = last.name;
+    presetPath_ = last.path;
+    category_ = last.sound.category;
+    edited_ = last.edited;
+    rolled_ = last.rolled;
+    landed_ = false;
+    if (screen_ != PanelScreen::Random) showToast("UNDONE"); // there the name says it
+}
+
+// The randomizer's section behind the visible SOUND page.
+const std::string& PanelModel::pageSection() const {
+    if (soundPage_ >= static_cast<int>(pages_.size())) return kNothing;
+    const ParamPage& page = pages_[static_cast<std::size_t>(soundPage_)];
+    for (const ParamSlot& s : page.slots) {
+        const std::string& group = descriptors_[s.index].group;
+        for (const std::string& name : roller_.sections())
+            if (name == group || (group.empty() && name == (isEnvelopeRole(s.role) ? "ENV" : "TONE"))) return name;
+    }
+    return kNothing;
+}
+
+void PanelModel::rollPage() {
+    if (!roller_.busy()) {
+        roller_.setSource(engineInfo_.id, presetPaths());
+        if (!sectionsTried_) sectionsTried_ = roller_.prepare(registry_, sampleRate_);
+    }
+    const std::string section = pageSection();
+    if (section.empty()) showToast("NOT THIS PAGE", true); // macros only mirror other parameters
+    else startRoll(SoundRoller::Mode::Section, section);
+}
+
+void PanelModel::handleRandom(PanelAction action) {
+    switch (action) {
+    case PanelAction::Up:
+    case PanelAction::Down: moveCursor(action == PanelAction::Down ? 1 : -1, randomChoiceCount()); break;
+    case PanelAction::Select:
+    case PanelAction::Right:
+        if (roller_.busy()) break; // the die is in the air already
+        switch (randomChoice(cursor_)) {
+        case RandomChoice::New: startRoll(SoundRoller::Mode::New, ""); break;
+        case RandomChoice::Mutate: startRoll(SoundRoller::Mode::Mutate, ""); break;
+        case RandomChoice::Wild: startRoll(SoundRoller::Mode::Wild, ""); break;
+        case RandomChoice::Section: startRoll(SoundRoller::Mode::Section, randomChoiceName(cursor_)); break;
+        case RandomChoice::Undo: undoRoll(); break;
+        case RandomChoice::Save:
+            findSaveTarget();
+            saveTo(savePath_, saveTarget_);
+            break;
+        }
+        break;
+    default:
+        if (roller_.busy()) { // keep the sound that is playing
+            roller_.cancel();
+            break;
+        }
+        goHome();
+        break;
+    }
+    randomCursor_ = screen_ == PanelScreen::Random ? cursor_ : randomCursor_;
+}
+
+bool PanelModel::work(float budgetMs) {
+    if (!presetList_.ready()) {
+        if (!presetList_.step(kFilesPerSlice)) return screen_ == PanelScreen::Preset;
+        if (screen_ == PanelScreen::Preset && cursorToCurrent_) cursor_ = std::max(0, presetList_.find(presetPath_));
+        cursorToCurrent_ = false;
+        return screen_ == PanelScreen::Preset;
+    }
+    if (roller_.busy()) {
+        const auto progress = roller_.step(registry_, sampleRate_, budgetMs);
+        if (progress == SoundRoller::Progress::Working) return false; // the tumbling die redraws itself
+        finishRoll(progress == SoundRoller::Progress::Done);
+        return true;
+    }
+    if (wantsSections() && (!clocked_ || restMs() >= kSettleMs)) {
+        sectionsTried_ = true;
+        const bool behind = cursor_ >= 3; // UNDO and SAVE move down to make room
+        roller_.setSource(engineInfo_.id, presetPaths());
+        if (!roller_.prepare(registry_, sampleRate_)) return false;
+        if (behind) randomCursor_ = cursor_ += static_cast<int>(roller_.sections().size());
+        return true;
+    }
+    return false;
+}
+
+// ---- parameters ---------------------------------------------------------------------
+
+float PanelModel::paramValue(unsigned index) const {
+    if (!engine_ || index >= descriptors_.size()) return 0.0f;
+    if (editing_ && index == editIndex_) return editValue_;
+    if (pending_[index].active) return pending_[index].value;
+    if (mirror_) return values_[index];
+    return engine_->getParameter(descriptors_[index].id);
+}
+
+std::string PanelModel::shortNameOf(unsigned index) const {
+    for (const ParamPage& page : pages_)
+        for (const ParamSlot& s : page.slots)
+            if (s.index == index) return s.shortName;
+    return "";
+}
+
 std::string PanelModel::macroName(unsigned int i) const {
-    if (!engine_ || i >= macroIds_.size()) return "";
-    const ParameterDescriptor* d = nullptr;
-    for (const auto& desc : engine_->parameterDescriptors())
-        if (desc.id == macroIds_[i]) d = &desc;
-    return d ? d->name : std::to_string(macroIds_[i]);
+    return i < macroIndex_.size() ? descriptors_[macroIndex_[i]].name : std::string();
 }
 
 float PanelModel::macroValue(unsigned int i) const {
-    if (!engine_ || i >= macroIds_.size()) return 0.0f;
-    const PendingMacro& pm = pending_[macroIds_[i] - 21];
-    if (pm.active) return pm.value;
-    return engine_->getParameter(macroIds_[i]);
+    return i < macroIndex_.size() ? paramValue(macroIndex_[i]) : 0.0f;
+}
+
+std::string PanelModel::macroRealText(unsigned int i) const {
+    if (i >= macroIndex_.size()) return "";
+    return formatValue(descriptors_[macroIndex_[i]], macroValue(i)).joined();
+}
+
+void PanelModel::clearPending() { pending_.assign(descriptors_.size(), Pending{}); }
+
+void PanelModel::writeParam(unsigned index, float value) {
+    if (!engine_ || index >= descriptors_.size()) return;
+    edited_ = true;
+    quietPolls_ = kQuietPolls;
+    if (!commandSink_) {
+        engine_->setParameter(descriptors_[index].id, value);
+        return;
+    }
+    PanelCommand cmd;
+    cmd.param = descriptors_[index].id;
+    cmd.value = value;
+    commandSink_(cmd);
+    pending_[index] = Pending{true, value, 0};
 }
 
 bool PanelModel::pollPending() {
+    if (!engine_) return false;
     bool dropped = false;
-    for (unsigned int i = 0; i < macroIds_.size(); ++i) {
-        PendingMacro& pm = pending_[macroIds_[i] - 21];
-        if (!pm.active) continue;
-        // The engine holds the value as a 7-bit CC, so "arrived" means within one CC step.
-        const bool arrived = engine_ && std::fabs(engine_->getParameter(macroIds_[i]) - pm.value) <= 1.0f / 127.0f;
-        if (arrived || ++pm.polls >= kPendingMaxPolls) {
-            pm.active = false;
+    for (unsigned i = 0; i < pending_.size(); ++i) {
+        Pending& p = pending_[i];
+        if (!p.active) continue;
+        ++p.polls;
+        // The mirror returns the float that was sent, unless the engine stores it on a coarser grid; a
+        // host that forwards 7-bit CCs only ever gets within one step.
+        const float have = mirror_ ? values_[i] : engine_->getParameter(descriptors_[i].id);
+        const float tolerance = mirror_ && p.polls < kExactPolls ? 1e-4f : 1.0f / 127.0f;
+        if (std::fabs(have - p.value) <= tolerance || p.polls >= kPendingMaxPolls) {
+            p.active = false;
             dropped = true;
         }
     }
     return dropped;
 }
 
-std::string PanelModel::macroRealText(unsigned int i) const {
-    if (!engine_ || i >= macroIds_.size()) return "";
-    for (const auto& d : engine_->parameterDescriptors())
-        if (d.id == macroIds_[i]) return formatReal(d, macroValue(i));
-    return "";
+bool PanelModel::readMirror(std::vector<float>& out) const {
+    float fresh[ParamMirror::kMax];
+    const unsigned n = static_cast<unsigned>(std::min<std::size_t>(out.size(), ParamMirror::kMax));
+    if (!mirror_->snapshot(engine_, fresh, n)) return false;
+    std::copy(fresh, fresh + n, out.begin());
+    return true;
 }
 
-void PanelModel::moveCursor(int delta, int count) {
-    if (count <= 0) return;
-    cursor_ = ((cursor_ + delta) % count + count) % count;
+bool PanelModel::pollMirror() {
+    if (!mirror_ || !engine_) return false;
+    if (mirrorHoldPolls_ > 0) { --mirrorHoldPolls_; return false; }
+    const bool quiet = quietPolls_ > 0;
+    if (quiet) --quietPolls_;
+    const std::uint32_t pass = mirror_->passes();
+    if (pass == mirrorPass_) return false;
+    std::vector<float> before = values_;
+    if (!readMirror(values_)) return false;
+    mirrorPass_ = pass;
+    bool changed = false;
+    for (std::size_t i = 0; i < values_.size(); ++i) changed = changed || std::fabs(values_[i] - before[i]) > 1e-4f;
+    if (!changed) return false;
+    // Exactly one macro moved and the panel did not do it: somebody turns a knob on the controller.
+    int moved = -1, count = 0;
+    for (unsigned m = 0; m < macroIndex_.size(); ++m)
+        if (std::fabs(values_[macroIndex_[m]] - before[macroIndex_[m]]) > 0.004f) { moved = static_cast<int>(m); ++count; }
+    if (!quiet) {
+        edited_ = true;
+        if (count == 1 && clocked_) {
+            macroOverlay_ = moved;
+            overlayOffMs_ = now_ + kOverlayMs;
+        }
+    }
+    return true;
 }
 
-void PanelModel::applyEditValue() {
-    if (!engine_ || !editing_ || cursor_ < 0 ||
-        static_cast<unsigned int>(cursor_) >= macroIds_.size())
+// ---- time and status ----------------------------------------------------------------
+
+bool PanelModel::tick(std::uint64_t nowMs) {
+    if (!clocked_) {
+        clocked_ = true;
+        now_ = lastActionMs_ = splashStart_ = outMs_ = nowMs;
+        // Whatever was raised before the clock started runs its full time from here.
+        if (!toast_.empty()) toastOffMs_ = nowMs + kToastMs;
+        if (midiActivity_) midiOffMs_ = nowMs + kLampMs;
+        if (xrunAlert_) xrunOffMs_ = nowMs + kAlertMs;
+    }
+    now_ = nowMs;
+    bool dirty = false;
+    auto expire = [&](bool active, std::uint64_t offMs) { return active && nowMs >= offMs ? (dirty = true) : false; };
+    if (expire(splash_, splashStart_ + splashMs_)) splash_ = false;
+    if (expire(midiActivity_, midiOffMs_)) midiActivity_ = false;
+    if (expire(!toast_.empty(), toastOffMs_)) toast_.clear();
+    if (expire(macroOverlay_ >= 0, overlayOffMs_)) macroOverlay_ = -1;
+    if (expire(xrunAlert_, xrunOffMs_)) xrunAlert_ = false;
+    if (expire(!cardId_.empty(), cardStart_ + kCardMs)) cardId_.clear();
+    return dirty;
+}
+
+void PanelModel::noteMidiActivity() {
+    midiActivity_ = true;
+    midiOffMs_ = now_ + kLampMs;
+}
+
+void PanelModel::showToast(const std::string& text, bool error) {
+    toast_ = text;
+    toastError_ = error;
+    toastOffMs_ = now_ + kToastMs;
+}
+
+void PanelModel::showCard(const std::string& id) {
+    cardId_ = id;
+    cardStart_ = now_;
+}
+
+void PanelModel::startSplash(const std::string& version, std::uint64_t durationMs) {
+    splash_ = true;
+    splashVersion_ = version;
+    splashMs_ = durationMs;
+    splashStart_ = now_;
+}
+
+void PanelModel::setScreenState(ScreenState s) {
+    if (s != ScreenState::Awake && screenState_ != s) confirming_ = confirmYes_ = confirmingReset_ = false;
+    screenState_ = s;
+}
+
+void PanelModel::setTelemetry(const PanelTelemetry& t) {
+    if (t.generation == telemetry_.generation && telemetry_.valid) {
+        telemetry_ = t;
         return;
-    if (commandSink_) {
-        commandSink_(PanelCommand{PanelCommand::Type::SetParam, macroIds_[cursor_], editValue_, "", ""});
-        pending_[macroIds_[cursor_] - 21] = PendingMacro{true, editValue_, 0};
-    } else
-        engine_->setParameter(macroIds_[cursor_], editValue_);
+    }
+    const bool measured = t.valid && !t.stale;
+    if (measured) {
+        const int diff = static_cast<int>(t.renderLoadPercent) - static_cast<int>(shownLoad_);
+        if (diff > 1 || diff < -1 || !telemetry_.valid) shownLoad_ = t.renderLoadPercent;
+        if (t.xruns > xrunsSeen_) { // counters restart at zero after a reset
+            xrunAlert_ = true;
+            xrunOffMs_ = now_ + kAlertMs;
+        }
+        xrunsSeen_ = t.xruns;
+    }
+    telemetry_ = t;
 }
+
+void PanelModel::sampleLoad() {
+    if (!telemetry_.valid) return;
+    std::copy(loadHistory_.begin() + 1, loadHistory_.end(), loadHistory_.begin());
+    loadHistory_.back() = telemetry_.stale ? 0 : static_cast<std::uint8_t>(std::min(100u, telemetry_.renderLoadPercent));
+}
+
+void PanelModel::feedOutput(float linearPeak) {
+    const float dt = std::min(0.2f, static_cast<float>(now_ - outMs_) * 0.001f);
+    outMs_ = now_;
+    const float db = linearPeak > 0.001f ? 20.0f * std::log10(linearPeak) : -60.0f;
+    const float level = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f);
+    outLevel_ = std::max(level, outLevel_ - 0.8f * dt); // falls 48 dB per second
+    if (outLevel_ >= outHold_) {
+        outHold_ = outLevel_;
+        outHoldMs_ = now_ + 900;
+    } else if (now_ >= outHoldMs_) {
+        outHold_ = std::max(outLevel_, outHold_ - 0.6f * dt);
+    }
+}
+
+// ---- navigation ---------------------------------------------------------------------
 
 const char* homeItemName(int index) {
     switch (static_cast<HomeItem>(index)) {
     case HomeItem::Engine: return "ENGINE";
     case HomeItem::Preset: return "PRESET";
+    case HomeItem::Random: return "RANDOM";
+    case HomeItem::Sound: return "SOUND";
     case HomeItem::Macros: return "MACROS";
+    case HomeItem::Save: return "SAVE";
     case HomeItem::Performance: return "PERF";
     case HomeItem::Settings: return "SETTINGS";
     }
     return "";
 }
 
+// A knob for long lists: entry by entry, or from group to group during a flick.
+void PanelModel::browse(int direction, int count, const std::function<int(int, int)>& jump) {
+    if (clocked_ && spin_.detent(direction, now_)) cursor_ = jump(cursor_, direction);
+    else if (!clocked_ || !spin_.flicking()) moveCursor(direction, count);
+    turn_ = direction;
+}
+
+void PanelModel::goHome() {
+    screen_ = PanelScreen::Home;
+    cursor_ = 0;
+    soundSlot_ = -1;
+    confirming_ = confirmYes_ = false;
+}
+
+void PanelModel::moveCursor(int delta, int count) {
+    if (count <= 0) return;
+    turn_ = delta;
+    cursor_ = ((cursor_ + delta) % count + count) % count;
+}
+
 void PanelModel::enterHomeItem(int item) {
+    cursor_ = 0;
+    spin_.reset();
     switch (static_cast<HomeItem>(item)) {
     case HomeItem::Engine:
         screen_ = PanelScreen::Engine;
-        cursor_ = 0;
         for (size_t i = 0; i < engineIds_.size(); ++i)
             if (engineIds_[i] == currentEngineId()) cursor_ = static_cast<int>(i);
         break;
     case HomeItem::Preset:
         screen_ = PanelScreen::Preset;
-        cursor_ = 0;
-        for (size_t i = 0; i < presetPaths_.size(); ++i) // start on the preset that is loaded
-            if (presetPaths_[i] == presetPath_) cursor_ = static_cast<int>(i);
-        entryPresetPath_ = presetPath_;
-        previewDirty_ = false;
+        if (!clocked_) presets(); // nobody calls work()
+        cursorToCurrent_ = !presetList_.ready();
+        cursor_ = std::max(0, presetList_.find(presetPath_)); // start on the preset that is loaded
+        previewDirty_ = previewed_ = false;
+        entry_ = Entry{};
+        entry_.captured = captureSound(presetName_, entry_.sound);
+        entry_.name = presetName_;
+        entry_.path = presetPath_;
+        entry_.edited = edited_;
+        entry_.rolled = rolled_;
+        break;
+    case HomeItem::Random:
+        screen_ = PanelScreen::Random;
+        cursor_ = std::min(randomCursor_, randomChoiceCount() - 1);
+        break;
+    case HomeItem::Sound:
+        screen_ = PanelScreen::Sound;
+        soundSlot_ = -1;
+        if (soundPage_ >= static_cast<int>(pages_.size())) soundPage_ = 0;
         break;
     case HomeItem::Macros:
         screen_ = PanelScreen::Macros;
-        cursor_ = 0;
+        break;
+    case HomeItem::Save:
+        screen_ = PanelScreen::Save;
+        confirming_ = confirmYes_ = false;
+        findSaveTarget();
         break;
     case HomeItem::Performance:
         screen_ = PanelScreen::Performance;
@@ -293,7 +779,6 @@ void PanelModel::enterHomeItem(int item) {
         break;
     case HomeItem::Settings:
         screen_ = PanelScreen::Settings;
-        cursor_ = 0;
         settingsEditing_ = false;
         break;
     }
@@ -309,6 +794,8 @@ std::string PanelModel::settingsRowName(int row) {
     case SettingsRow::Encoder: return "ENCODER";
     case SettingsRow::Period: return "PERIOD";
     case SettingsRow::UsbMode: return "USB MODE";
+    case SettingsRow::Scope: return "SCOPE";
+    case SettingsRow::Saver: return "SAVER";
     case SettingsRow::Back: return "BACK";
     }
     return "";
@@ -330,6 +817,8 @@ std::string PanelModel::settingsRowValue(int row) const {
         return buf;
     }
     case SettingsRow::UsbMode: return settings_.usbMode == UsbMode::Audio ? "AUDIO" : "ETHERNET";
+    case SettingsRow::Scope: return scopeModeName(settings_.scope);
+    case SettingsRow::Saver: return saverModeName(settings_.saver);
     case SettingsRow::Back: return "";
     }
     return "";
@@ -362,6 +851,12 @@ void PanelModel::stepSetting(int row, int delta) {
     }
     case SettingsRow::UsbMode: // two values: any rotation flips it (edit mode = confirm before it persists)
         s.usbMode = s.usbMode == UsbMode::Audio ? UsbMode::Ethernet : UsbMode::Audio;
+        break;
+    case SettingsRow::Scope:
+        s.scope = static_cast<ScopeMode>((static_cast<int>(s.scope) + delta + kScopeModeCount) % kScopeModeCount);
+        break;
+    case SettingsRow::Saver:
+        s.saver = static_cast<SaverMode>((static_cast<int>(s.saver) + delta + kSaverModeCount) % kSaverModeCount);
         break;
     case SettingsRow::Flip:
     case SettingsRow::Encoder:
@@ -416,8 +911,7 @@ void PanelModel::handleSettings(PanelAction action) {
             settingsSavePending_ = true;
             break;
         case SettingsRow::Back:
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            goHome();
             break;
         default: // stepped value: enter edit mode
             settingsEntry_ = settings_;
@@ -427,15 +921,150 @@ void PanelModel::handleSettings(PanelAction action) {
         break;
     case PanelAction::Back:
     case PanelAction::Left:
-        screen_ = PanelScreen::Home;
-        cursor_ = 0;
+        goHome();
         break;
     default:
         break;
     }
 }
 
+void PanelModel::beginEdit(unsigned index) {
+    editIndex_ = index;
+    editEntryValue_ = paramValue(index);
+    editEntryEdited_ = edited_;
+    editValue_ = editEntryValue_;
+    knob_.reset();
+    editing_ = true;
+}
+
+// Every step is heard at once; push keeps the value, long push brings back the one at entry.
+void PanelModel::handleEdit(PanelAction action) {
+    switch (action) {
+    case PanelAction::Up:
+    case PanelAction::Right:
+    case PanelAction::Down:
+    case PanelAction::Left: {
+        const int direction = action == PanelAction::Up || action == PanelAction::Right ? 1 : -1;
+        const float speed = clocked_ ? knob_.detent(direction, now_) : kUnclockedSpeed;
+        const float next = stepValue(descriptors_[editIndex_], editValue_, direction, speed);
+        if (next == editValue_) break;
+        editValue_ = next;
+        writeParam(editIndex_, next);
+        break;
+    }
+    case PanelAction::Select:
+        editing_ = false;
+        break;
+    case PanelAction::Back:
+        if (editValue_ != editEntryValue_) {
+            editValue_ = editEntryValue_;
+            writeParam(editIndex_, editEntryValue_);
+            edited_ = editEntryEdited_;
+        }
+        editing_ = false;
+        break;
+    default: break; // Next/Prev are normalized before dispatch
+    }
+}
+
+void PanelModel::handleSound(PanelAction action) {
+    const int pageCount = static_cast<int>(pages_.size());
+    if (pageCount == 0) {
+        if (action != PanelAction::Up && action != PanelAction::Down) goHome();
+        return;
+    }
+    const int delta = action == PanelAction::Down ? 1 : -1;
+    const bool undo = pageRolled_ && action == PanelAction::Back;
+    pageRolled_ = false;
+    if (action == PanelAction::Back && roller_.busy()) { roller_.cancel(); return; }
+    if (undo) { undoRoll(); return; }
+    if (soundSlot_ < 0) { // choosing a page
+        switch (action) {
+        case PanelAction::Up:
+        case PanelAction::Down:
+            soundPage_ = (soundPage_ + delta + pageCount) % pageCount;
+            turn_ = delta;
+            break;
+        case PanelAction::Select:
+        case PanelAction::Right:
+            soundSlot_ = 0;
+            pageOpenedMs_ = now_;
+            break;
+        default: goHome(); break;
+        }
+        return;
+    }
+    switch (action) { // choosing a parameter: runs on into the neighbouring page
+    case PanelAction::Up:
+    case PanelAction::Down: {
+        const int next = soundSlot_ + delta;
+        turn_ = delta;
+        pageOpenedMs_ = 0;
+        if (next >= 0 && next < static_cast<int>(pages_[soundPage_].slots.size())) { soundSlot_ = next; break; }
+        soundPage_ = (soundPage_ + delta + pageCount) % pageCount;
+        soundSlot_ = delta > 0 ? 0 : static_cast<int>(pages_[soundPage_].slots.size()) - 1;
+        break;
+    }
+    case PanelAction::Select:
+    case PanelAction::Right:
+        // A double push on a page rolls it. The first push only opened the page, so nothing has to
+        // wait to see whether a second one follows.
+        if (clocked_ && pageOpenedMs_ != 0 && now_ - pageOpenedMs_ <= kDoublePushMs) {
+            soundSlot_ = -1;
+            rollPage();
+        } else {
+            beginEdit(pages_[soundPage_].slots[soundSlot_].index);
+        }
+        break;
+    default: soundSlot_ = -1; break;
+    }
+}
+
+void PanelModel::handleSave(PanelAction action) {
+    const auto rows = saveRows();
+    const SaveRow row = rows[cursor_];
+    if (confirming_) {
+        switch (action) {
+        case PanelAction::Up:
+        case PanelAction::Down: confirmYes_ = !confirmYes_; break;
+        case PanelAction::Select:
+        case PanelAction::Right: {
+            const bool yes = confirmYes_;
+            confirming_ = confirmYes_ = false;
+            if (!yes) break;
+            if (row == SaveRow::Delete) deleteCurrent();
+            else if (saveTo(presetPath_, presetName_)) goHome();
+            break;
+        }
+        default: confirming_ = confirmYes_ = false; break;
+        }
+        return;
+    }
+    switch (action) {
+    case PanelAction::Up: moveCursor(-1, rows.count); break;
+    case PanelAction::Down: moveCursor(1, rows.count); break;
+    case PanelAction::Select:
+    case PanelAction::Right:
+        if (row != SaveRow::New) {
+            confirming_ = true;
+            confirmYes_ = false; // the harmless answer is always the preselected one
+        } else if (saveTo(savePath_, saveTarget_)) {
+            goHome();
+        }
+        break;
+    default: goHome(); break;
+    }
+}
+
 void PanelModel::handleAction(PanelAction action) {
+    lastActionMs_ = now_;
+    toast_.clear();
+    macroOverlay_ = -1;
+    cardId_.clear(); // never in the way of what the hand is doing
+    if (splash_) { // the first touch only ends the splash: nothing it could act on is visible yet
+        splash_ = false;
+        return;
+    }
     // Encoder rotation: optional direction reversal (a setting), then map to
     // the button semantics. While a value is being edited rotation changes the
     // value (Next = increase); everywhere else it moves the highlight.
@@ -453,26 +1082,7 @@ void PanelModel::handleAction(PanelAction action) {
     }
     if (!engine_) return;
     if (editing_) {
-        switch (action) {
-        case PanelAction::Up:
-        case PanelAction::Right:
-            editValue_ = std::clamp(editValue_ + 0.02f, 0.0f, 1.0f);
-            break;
-        case PanelAction::Down:
-        case PanelAction::Left:
-            editValue_ = std::clamp(editValue_ - 0.02f, 0.0f, 1.0f);
-            break;
-        case PanelAction::Select:
-            applyEditValue();
-            editing_ = false;
-            break;
-        case PanelAction::Back:
-            editValue_ = editEntryValue_; // restore value at edit entry
-            applyEditValue();
-            editing_ = false;
-            break;
-        default: break; // Next/Prev are normalized before dispatch
-        }
+        handleEdit(action);
         return;
     }
 
@@ -482,13 +1092,20 @@ void PanelModel::handleAction(PanelAction action) {
         case PanelAction::Up:
         case PanelAction::Left:
             menuCursor_ = (menuCursor_ + kHomeItemCount - 1) % kHomeItemCount;
+            turn_ = -1;
             break;
         case PanelAction::Down:
         case PanelAction::Right:
             menuCursor_ = (menuCursor_ + 1) % kHomeItemCount;
+            turn_ = 1;
             break;
         case PanelAction::Select:
             enterHomeItem(menuCursor_);
+            break;
+        case PanelAction::Back: // the next picture for the scope, kept like the setting it is
+            stepSetting(static_cast<int>(SettingsRow::Scope), +1);
+            settingsSavePending_ = true;
+            showToast(std::string("SCOPE ") + scopeModeName(settings_.scope));
             break;
         default:
             break;
@@ -500,6 +1117,7 @@ void PanelModel::handleAction(PanelAction action) {
         case PanelAction::Up:
         case PanelAction::Down:
             perfPage_ = perfPage_ == 0 ? 1 : 0; // turn changes pages
+            confirmingReset_ = false;
             break;
         case PanelAction::Select:
         case PanelAction::Right:
@@ -514,12 +1132,8 @@ void PanelModel::handleAction(PanelAction action) {
             break;
         case PanelAction::Back:
         case PanelAction::Left:
-            if (confirmingReset_) {
-                confirmingReset_ = false; // cancel the reset prompt
-            } else {
-                screen_ = PanelScreen::Home;
-                cursor_ = 0;
-            }
+            if (confirmingReset_) confirmingReset_ = false; // cancel the reset prompt
+            else goHome();
             break;
         default: break; // Next/Prev are normalized before dispatch
         }
@@ -527,8 +1141,13 @@ void PanelModel::handleAction(PanelAction action) {
 
     case PanelScreen::Engine:
         switch (action) {
-        case PanelAction::Up: moveCursor(-1, static_cast<int>(engineIds_.size())); break;
-        case PanelAction::Down: moveCursor(1, static_cast<int>(engineIds_.size())); break;
+        case PanelAction::Up:
+        case PanelAction::Down:
+            browse(action == PanelAction::Up ? -1 : 1, static_cast<int>(cards_.size()), [this](int from, int direction) {
+                return groupJump(static_cast<int>(cards_.size()), from, direction,
+                                 [this](int i) { return cards_[static_cast<std::size_t>(i)].category; });
+            });
+            break;
         case PanelAction::Select:
         case PanelAction::Right:
             if (cursor_ >= 0 && static_cast<size_t>(cursor_) < engineIds_.size()) {
@@ -538,19 +1157,22 @@ void PanelModel::handleAction(PanelAction action) {
                     // posts it back; until then the panel stays on the live one.
                     if (id != currentEngineId() || !pendingEngineId_.empty()) {
                         pendingEngineId_ = id == currentEngineId() ? std::string() : id;
-                        commandSink_(PanelCommand{PanelCommand::Type::SelectEngine, 0, 0.0f, "", id});
+                        PanelCommand cmd;
+                        cmd.type = PanelCommand::Type::SelectEngine;
+                        cmd.engineId = id;
+                        commandSink_(cmd);
+                        if (!pendingEngineId_.empty()) showCard(id);
                     }
                 } else {
-                    selectEngine(id);
+                    const bool other = id != currentEngineId();
+                    if (selectEngine(id) && other) showCard(id);
                 }
             }
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            goHome();
             break;
         case PanelAction::Back:
         case PanelAction::Left:
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            goHome();
             break;
         default: break; // Next/Prev are normalized before dispatch
         }
@@ -560,28 +1182,27 @@ void PanelModel::handleAction(PanelAction action) {
         switch (action) {
         case PanelAction::Up:
         case PanelAction::Down:
-            if (!presetNames_.empty()) {
-                moveCursor(action == PanelAction::Up ? -1 : 1, static_cast<int>(presetNames_.size()));
+            if (presetList_.ready() && !presets().empty()) {
+                browse(action == PanelAction::Up ? -1 : 1, static_cast<int>(presets().size()),
+                       [this](int from, int direction) { return presetList_.jump(from, direction); });
                 previewDirty_ = true; // loaded once the cursor rests (pollPreview / settlePreview)
                 previewIdlePolls_ = 0;
             }
             break;
         case PanelAction::Select:
         case PanelAction::Right:
-            previewDirty_ = true; // accept: make sure the highlighted preset is the loaded one
+            previewDirty_ = presetList_.ready(); // accept: make sure the highlighted preset is the loaded one
             settlePreview();
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            // Push on the preset that is already loaded undoes the edits made to it.
+            if (edited_ && cursor_ >= 0 && cursor_ == presetList_.find(presetPath_))
+                loadPreset(static_cast<unsigned>(cursor_));
+            goHome();
             break;
         case PanelAction::Back:
         case PanelAction::Left:
             previewDirty_ = false; // cancel: drop an unloaded preview, undo a loaded one
-            if (!entryPresetPath_.empty() && entryPresetPath_ != presetPath_) {
-                for (size_t i = 0; i < presetPaths_.size(); ++i)
-                    if (presetPaths_[i] == entryPresetPath_) loadPreset(static_cast<unsigned int>(i));
-            }
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            if (previewed_) restoreEntrySound();
+            goHome();
             break;
         default: break; // Next/Prev are normalized before dispatch
         }
@@ -590,22 +1211,29 @@ void PanelModel::handleAction(PanelAction action) {
     case PanelScreen::Settings:
         break; // handled before the engine check
 
+    case PanelScreen::Sound:
+        handleSound(action);
+        break;
+
+    case PanelScreen::Random:
+        handleRandom(action);
+        break;
+
+    case PanelScreen::Save:
+        handleSave(action);
+        break;
+
     case PanelScreen::Macros:
         switch (action) {
-        case PanelAction::Up: moveCursor(-1, static_cast<int>(macroIds_.size())); break;
-        case PanelAction::Down: moveCursor(1, static_cast<int>(macroIds_.size())); break;
+        case PanelAction::Up: moveCursor(-1, static_cast<int>(macroIndex_.size())); break;
+        case PanelAction::Down: moveCursor(1, static_cast<int>(macroIndex_.size())); break;
         case PanelAction::Select:
         case PanelAction::Right:
-            if (cursor_ >= 0 && static_cast<unsigned int>(cursor_) < macroIds_.size()) {
-                editing_ = true;
-                editEntryValue_ = engine_->getParameter(macroIds_[cursor_]);
-                editValue_ = editEntryValue_;
-            }
+            if (cursor_ >= 0 && static_cast<unsigned int>(cursor_) < macroIndex_.size()) beginEdit(macroIndex_[cursor_]);
             break;
         case PanelAction::Back:
         case PanelAction::Left:
-            screen_ = PanelScreen::Home;
-            cursor_ = 0;
+            goHome();
             break;
         default: break; // Next/Prev are normalized before dispatch
         }
@@ -626,13 +1254,14 @@ std::vector<std::string> PanelModel::renderLines() const {
         if (!pendingEngineId_.empty())
             put(1, "ENG >" + pendingEngineId_); // requested, the daemon has not switched yet
         else
-            put(1, "ENG " + (engine_ ? engine_->info().name : "-"));
-        put(2, "PRS " + presetName_);
+            put(1, "ENG " + (engine_ ? engineInfo_.name : "-"));
+        put(2, "PRS " + presetName_ + (edited_ ? "*" : ""));
         if (telemetry_.valid) {
             put(3, "voices " + std::to_string(telemetry_.voicesActive) + "/" +
                        std::to_string(telemetry_.voicesCap));
         } else {
-            put(3, "voices " + std::to_string(engine_ ? engine_->activeVoiceCount() : 0));
+            // Without a mirror nobody else renders the engine, so it may be asked.
+            put(3, "voices " + std::to_string(engine_ && !mirror_ ? engine_->activeVoiceCount() : 0));
         }
         {
             std::string left = midiActivity_ ? "MIDI *" : "MIDI -";
@@ -647,7 +1276,7 @@ std::vector<std::string> PanelModel::renderLines() const {
         }
         put(5, audioStatusText(telemetry_)); // AUDIO OK / WAIT HOST / OFFLINE / XRUN
         put(6, std::string("> ") + homeItemName(menuCursor_));
-        put(7, "turn=move push=ok");
+        put(7, toast_.empty() ? "turn=move push=ok" : toast_);
         break;
     case PanelScreen::Engine: {
         // 6-row viewport that keeps the cursor visible (11 engines now).
@@ -665,15 +1294,21 @@ std::vector<std::string> PanelModel::renderLines() const {
         break;
     }
     case PanelScreen::Preset: {
-        const size_t n = presetNames_.size();
+        const std::vector<PresetEntry>& list = presets();
+        const size_t n = list.size();
         const int top = listTop(cursor_, n);
-        std::string head = "PRESET";
-        if (top > 0) head += "^";
-        if (top + 6 < static_cast<int>(n)) head += "v";
+        std::string head = n == 0 ? "PRESET" : PresetList::groupName(list[static_cast<std::size_t>(cursor_)].group);
+        if (n > 0) {
+            const std::string at = std::to_string(cursor_ + 1) + "/" + std::to_string(n);
+            if (head.size() + at.size() < 16) head += std::string(16 - head.size() - at.size(), ' ') + at;
+        }
         put(0, head);
         for (int i = 0; i < 6 && static_cast<size_t>(top + i) < n; ++i) {
             int idx = top + i;
-            std::string row = (idx == cursor_ ? ">" : " ") + presetNames_[idx];
+            std::string row = (idx == cursor_ ? ">" : " ") +
+                              (list[static_cast<std::size_t>(idx)].group == PresetList::kUser
+                                   ? "*" + list[static_cast<std::size_t>(idx)].title
+                                   : list[static_cast<std::size_t>(idx)].file);
             put(1 + i, row);
         }
         if (n == 0) put(1, "(none)");
@@ -681,9 +1316,9 @@ std::vector<std::string> PanelModel::renderLines() const {
     }
     case PanelScreen::Macros:
         put(0, currentEngineId() + " MACROS");
-        for (unsigned int i = 0; i < macroIds_.size() && i < 6; ++i) {
+        for (unsigned int i = 0; i < macroIndex_.size() && i < 6; ++i) {
             bool sel = static_cast<int>(i) == cursor_;
-            float v = (editing_ && sel) ? editValue_ : macroValue(i);
+            float v = macroValue(i);
             std::string row = (sel ? ">" : " ");
             std::string nm = macroName(i);
             if (nm.size() > 6) nm = nm.substr(0, 6);
@@ -694,8 +1329,56 @@ std::vector<std::string> PanelModel::renderLines() const {
             if (editing_ && sel) row += "*";
             put(1 + static_cast<int>(i), row);
         }
-        if (editing_) put(7, "edit ^v sel ok esc");
+        if (editing_) put(7, "push=keep");
         break;
+    case PanelScreen::Sound: {
+        if (pages_.empty()) {
+            put(0, "SOUND");
+            put(1, "(no parameters)");
+            break;
+        }
+        const ParamPage& page = pages_[static_cast<size_t>(soundPage_)];
+        std::string head = page.title;
+        const std::string pos = std::to_string(soundPage_ + 1) + "/" + std::to_string(pages_.size());
+        while (head.size() + pos.size() < 16) head += ' ';
+        put(0, head.substr(0, 16 - pos.size()) + pos);
+        const int top = listTop(std::max(0, soundSlot_), page.slots.size());
+        for (int i = 0; i < 6 && static_cast<size_t>(top + i) < page.slots.size(); ++i) {
+            const int idx = top + i;
+            const ParamSlot& slot = page.slots[static_cast<size_t>(idx)];
+            const std::string value = formatValue(descriptors_[slot.index], paramValue(slot.index)).joined();
+            std::string row = (idx == soundSlot_ ? (editing_ ? "*" : ">") : " ") + slot.label;
+            row = row.substr(0, value.size() < 9 ? 15 - value.size() : 7);
+            while (row.size() + value.size() < 16) row += ' ';
+            put(1 + i, row + value);
+        }
+        put(7, editing_ ? "push=keep" : soundSlot_ < 0 ? "push=open" : "push=edit");
+        break;
+    }
+    case PanelScreen::Save: {
+        const auto rows = saveRows();
+        put(0, "SAVE");
+        for (int i = 0; i < rows.count; ++i) {
+            const std::string target = saveRowTarget(rows[i]);
+            const char* verb = rows[i] == SaveRow::New ? "NEW " : rows[i] == SaveRow::Replace ? "REPLACE " : "DELETE ";
+            put(1 + i, (i == cursor_ ? ">" : " ") + std::string(verb) +
+                                             (target.empty() ? "--" : target));
+        }
+        if (confirming_) put(5, confirmYes_ ? "SURE?  NO >YES" : "SURE? >NO  YES");
+        put(7, toast_);
+        break;
+    }
+    case PanelScreen::Random: {
+        put(0, "RANDOM");
+        const int n = randomChoiceCount(), top = listTop(cursor_, static_cast<std::size_t>(n));
+        for (int i = 0; i < 6 && top + i < n; ++i) {
+            std::string row = (top + i == cursor_ ? ">" : " ") + std::string(randomChoiceName(top + i));
+            if (randomChoice(top + i) == RandomChoice::Undo) row += " " + std::to_string(undoDepth());
+            put(1 + i, row);
+        }
+        put(7, rolling() ? "rolling..." : !toast_.empty() ? toast_ : presetName_);
+        break;
+    }
     case PanelScreen::Settings: {
         const int top = listTop(cursor_, kSettingsRowCount);
         put(0, "SETTINGS");

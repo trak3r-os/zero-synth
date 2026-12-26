@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace zero::ui {
 
@@ -92,8 +93,18 @@ std::uint8_t glyphIndex(char c) {
 }
 } // namespace
 
-void Ssd1306Display::clear() {
-    fb_.assign(kWidth * kHeight / 8, 0x00);
+void Ssd1306Display::clear() { fb_.fill(0x00); }
+
+void Ssd1306Display::blitColumn(int x, int y, std::uint32_t bits, bool on) {
+    if (x < 0 || x >= static_cast<int>(kWidth) || y <= -16 || y >= static_cast<int>(kHeight)) return;
+    if (y < 0) { bits >>= -y; y = 0; }
+    const unsigned page = static_cast<unsigned>(y) / 8u;
+    bits <<= static_cast<unsigned>(y) % 8u;
+    for (unsigned p = page; bits != 0 && p < kHeight / 8; ++p, bits >>= 8) {
+        std::uint8_t& b = fb_[p * kWidth + static_cast<unsigned>(x)];
+        const std::uint8_t m = static_cast<std::uint8_t>(bits & 0xFFu);
+        b = on ? static_cast<std::uint8_t>(b | m) : static_cast<std::uint8_t>(b & ~m);
+    }
 }
 
 void Ssd1306Display::setPixel(unsigned int x, unsigned int y, bool on) {
@@ -118,9 +129,12 @@ void Ssd1306Display::drawLine(int x0, int y0, int x1, int y1, bool on) {
 }
 
 void Ssd1306Display::fillRect(int x, int y, int w, int h, bool on) {
-    for (int j = 0; j < h; ++j)
-        for (int i = 0; i < w; ++i)
-            if (x + i >= 0 && y + j >= 0) setPixel(static_cast<unsigned>(x + i), static_cast<unsigned>(y + j), on);
+    if (w <= 0) return;
+    for (int row = 0; row < h; row += 16) {
+        const int n = h - row < 16 ? h - row : 16;
+        const std::uint32_t bits = (1u << n) - 1u;
+        for (int i = 0; i < w; ++i) blitColumn(x + i, y + row, bits, on);
+    }
 }
 
 void Ssd1306Display::drawRect(int x, int y, int w, int h, bool on) {
@@ -171,39 +185,81 @@ void Ssd1306Display::drawText(unsigned int x, unsigned int y, const std::string&
     }
 }
 
+// ---- controller ---------------------------------------------------------------
+
+namespace {
+// SSD1306 init sequence for 128x64, horizontal addressing mode.
+constexpr std::uint8_t kInit[] = {
+    0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14,
+    0x20, 0x00, 0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1,
+    0xDB, 0x40, 0xA4, 0xA6, 0xAF,
+};
+// Opening another write window costs about this many bytes (address, control
+// and six command bytes, then address and control of the data write), so two
+// changed runs closer than this are cheaper sent as one.
+constexpr unsigned kWindowOverhead = 10;
+} // namespace
+
 #if defined(__linux__)
 bool Ssd1306Display::openI2c(unsigned int bus, std::uint8_t address) {
     closeI2c();
     char path[24];
     std::snprintf(path, sizeof(path), "/dev/i2c-%u", bus);
-    i2cFd_ = ::open(path, O_RDWR | O_CLOEXEC);
-    if (i2cFd_ < 0) return false;
-    if (::ioctl(i2cFd_, I2C_SLAVE, address) < 0) {
-        ::close(i2cFd_);
-        i2cFd_ = -1;
+    const int fd = ::open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return false;
+    if (::ioctl(fd, I2C_SLAVE, address) < 0) {
+        ::close(fd);
         return false;
     }
-    // SSD1306 init sequence for 128x64, page addressing mode.
-    static const std::uint8_t kInit[] = {
-        0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14,
-        0x20, 0x00, 0xA1, 0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1,
-        0xDB, 0x40, 0xA4, 0xA6, 0xAF,
-    };
+    i2cFd_ = fd;
+    if (openTransport([fd](const std::uint8_t* data, std::size_t n) {
+            return ::write(fd, data, n) == static_cast<ssize_t>(n);
+        }))
+        return true;
+    closeI2c();
+    return false;
+}
+
+void Ssd1306Display::closeI2c() {
+    transport_ = nullptr;
+    synced_ = false;
+    if (i2cFd_ >= 0) { ::close(i2cFd_); i2cFd_ = -1; }
+}
+#else
+bool Ssd1306Display::openI2c(unsigned int, std::uint8_t) { return false; }
+void Ssd1306Display::closeI2c() { transport_ = nullptr; synced_ = false; }
+#endif
+
+bool Ssd1306Display::openTransport(Transport transport) {
+    transport_ = std::move(transport);
+    if (initController()) return true;
+    transport_ = nullptr;
+    return false;
+}
+
+bool Ssd1306Display::initController() {
+    synced_ = false;
     std::uint8_t buf[1 + sizeof(kInit)] = {0x00};
     std::memcpy(buf + 1, kInit, sizeof(kInit));
-    if (::write(i2cFd_, buf, sizeof(buf)) != static_cast<ssize_t>(sizeof(buf))) {
-        closeI2c();
-        return false;
-    }
+    if (!write(buf, sizeof(buf))) return false;
+    lost_ = false;
     applyState();
-    return true;
+    return !lost_;
+}
+
+bool Ssd1306Display::write(const std::uint8_t* data, std::size_t n) {
+    if (!transport_) return false;
+    bytesSent_ += n + 1; // + the I2C address byte
+    if (transport_(data, n)) return true;
+    lost_ = true;
+    return false;
 }
 
 bool Ssd1306Display::sendCommands(const std::uint8_t* cmds, std::size_t n) {
-    if (i2cFd_ < 0 || n == 0 || n > 8) return false;
+    if (!transport_ || n == 0 || n > 8) return false;
     std::uint8_t buf[9] = {0x00}; // control byte: command stream
     std::memcpy(buf + 1, cmds, n);
-    if (::write(i2cFd_, buf, 1 + n) == static_cast<ssize_t>(1 + n)) return true;
+    if (write(buf, 1 + n)) return true;
     ++commandErrors_;
     return false;
 }
@@ -239,37 +295,40 @@ void Ssd1306Display::setFlip(bool flipped) {
     const std::uint8_t cmd[] = {static_cast<std::uint8_t>(flipped ? 0xA0 : 0xA1),
                                 static_cast<std::uint8_t>(flipped ? 0xC0 : 0xC8)};
     sendCommands(cmd, sizeof(cmd));
+    // The segment remap only acts on data written from now on: send all of it again.
+    synced_ = false;
 }
 
 bool Ssd1306Display::flush() {
-    if (i2cFd_ < 0) return false;
-    // Page addressing: set column 0..127 and page 0..7, then stream data.
-    static const std::uint8_t kAddr[] = {0x00, 0x21, 0x00, 0x7F, 0x00, 0x22, 0x00, 0x07};
-    if (::write(i2cFd_, kAddr, sizeof(kAddr)) != static_cast<ssize_t>(sizeof(kAddr))) return false;
-    // Data write: control byte 0x40 then 1024 bytes, chunked to I2C buffer limits.
-    std::uint8_t chunk[1 + 128];
-    chunk[0] = 0x40;
-    for (unsigned int off = 0; off < fb_.size(); off += 128) {
-        unsigned int n = static_cast<unsigned int>(fb_.size() - off);
-        if (n > 128) n = 128;
-        std::memcpy(chunk + 1, fb_.data() + off, n);
-        if (::write(i2cFd_, chunk, 1 + n) != static_cast<ssize_t>(1 + n)) return false;
+    if (!transport_) return false;
+    if (lost_ && !initController()) return false;
+    const bool all = !synced_;
+    for (unsigned page = 0; page < kHeight / 8; ++page) {
+        const std::uint8_t* want = fb_.data() + page * kWidth;
+        std::uint8_t* have = shown_.data() + page * kWidth;
+        const bool whole = all || (stalePages_ & (1u << page));
+        unsigned x = 0;
+        while (x < kWidth) {
+            while (x < kWidth && !whole && want[x] == have[x]) ++x;
+            if (x >= kWidth) break;
+            unsigned end = whole ? kWidth : x + 1; // one past the last changed column of this run
+            for (unsigned i = end, gap = 0; i < kWidth && gap <= kWindowOverhead; ++i) {
+                if (want[i] != have[i]) { end = i + 1; gap = 0; }
+                else ++gap;
+            }
+            const std::uint8_t window[] = {0x00, 0x21, static_cast<std::uint8_t>(x), static_cast<std::uint8_t>(end - 1),
+                                           0x22, static_cast<std::uint8_t>(page), static_cast<std::uint8_t>(page)};
+            std::uint8_t data[1 + kWidth];
+            data[0] = 0x40; // control byte: data stream
+            std::memcpy(data + 1, want + x, end - x);
+            if (!write(window, sizeof(window)) || !write(data, 1 + end - x)) return false; // see lost_
+            std::memcpy(have + x, want + x, end - x);
+            x = end;
+        }
     }
+    synced_ = true;
+    stalePages_ = 0;
     return true;
 }
-
-void Ssd1306Display::closeI2c() {
-    if (i2cFd_ >= 0) { ::close(i2cFd_); i2cFd_ = -1; }
-}
-#else
-bool Ssd1306Display::openI2c(unsigned int, std::uint8_t) { return false; }
-bool Ssd1306Display::flush() { return false; }
-void Ssd1306Display::closeI2c() {}
-bool Ssd1306Display::sendCommands(const std::uint8_t*, std::size_t) { return false; }
-void Ssd1306Display::applyState() {}
-void Ssd1306Display::setContrast(std::uint8_t value) { contrast_ = value; }
-void Ssd1306Display::setPower(bool on) { powered_ = on; }
-void Ssd1306Display::setFlip(bool flipped) { flipped_ = flipped; }
-#endif
 
 } // namespace zero::ui

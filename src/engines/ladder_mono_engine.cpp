@@ -1,312 +1,375 @@
 #include "engines/ladder_mono_engine.h"
 
-#include <algorithm>
 #include <cmath>
 
 namespace zero {
 
-LadderMonoEngine::LadderMonoEngine() {
-    info_.id = "ladder_mono";
-    info_.name = "LADDER MONO";
-    info_.version = "0.1.0";
-    info_.author = "ZERO-OS contributors";
-    info_.license = "MIT";
-    info_.category = EngineCategory::VirtualAnalog;
-    info_.maxVoices = 1; // monophonic: glide + last-note priority
-    info_.minSampleRate = 8000.0;
-    info_.maxSampleRate = 96000.0;
+using namespace dsp;
 
-    params_.define({ladder_param::kWave, "WAVE", ParameterType::Enumerated, 0.0f, 3.0f, 2.0f, "",
-                    {"SAW", "PULSE", "SAW+PLS", "DETUNE"}});
-    params_.define({ladder_param::kOscMix, "OSC MIX", ParameterType::Continuous, 0.0f, 1.0f, 0.5f, ""});
-    params_.define({ladder_param::kSub, "SUB", ParameterType::Continuous, 0.0f, 1.0f, 0.0f, ""});
-    params_.define({ladder_param::kCutoff, "CUTOFF", ParameterType::Continuous, 40.0f, 12000.0f, 900.0f, "Hz"});
-    params_.define({ladder_param::kResonance, "RESON", ParameterType::Continuous, 0.0f, 0.95f, 0.3f, ""});
-    params_.define({ladder_param::kDrive, "DRIVE", ParameterType::Continuous, 0.0f, 1.0f, 0.2f, ""});
-    params_.define({ladder_param::kFiltEnv, "FILT ENV", ParameterType::Continuous, 0.0f, 1.0f, 0.6f, ""});
-    params_.define({ladder_param::kKTrack, "KTRACK", ParameterType::Continuous, 0.0f, 1.0f, 0.5f, ""});
-    params_.define({ladder_param::kAttack, "ATTACK", ParameterType::Continuous, 0.001f, 2.0f, 0.005f, "s"});
-    params_.define({ladder_param::kDecay, "DECAY", ParameterType::Continuous, 0.01f, 3.0f, 0.25f, "s"});
-    params_.define({ladder_param::kSustain, "SUSTAIN", ParameterType::Continuous, 0.0f, 1.0f, 0.7f, ""});
-    params_.define({ladder_param::kVolume, "VOLUME", ParameterType::Continuous, 0.0f, 1.0f, 0.8f, ""});
-    params_.define({ladder_param::kMacroCutoff, "CUTOFF", ParameterType::Continuous, 0.0f, 1.0f, 0.7f, ""});
-    params_.define({ladder_param::kMacroResonance, "RESO", ParameterType::Continuous, 0.0f, 0.95f, 0.3f, ""});
-    params_.define({ladder_param::kMacroDrive, "DRIVE", ParameterType::Continuous, 0.0f, 1.0f, 0.2f, ""});
-    params_.define({ladder_param::kMacroGlide, "GLIDE", ParameterType::Continuous, 0.0f, 2.0f, 0.1f, "s"});
+namespace {
+constexpr float kInv12 = 1.0f / 12.0f;
+constexpr float kPulseGain = 0.8f;  // a square is 5 dB louder than a saw of the same height
+constexpr float kFeedbackMax = 4.6f; // ladder loop gain at full RESON; it oscillates from 4
+
+struct WaveSpec { float saw, pulse, tri, sine, width; };
+// OSC 1. SHARK is the triangle/saw hybrid of the classic first oscillator.
+constexpr WaveSpec kWaves1[10] = {
+    {1.0f, 0.0f, 0.0f, 0.0f, 0.5f},        // SAW
+    {0.0f, 0.0f, 1.1f, 0.0f, 0.5f},        // TRI
+    {0.45f, 0.0f, 0.65f, 0.0f, 0.5f},      // SHARK
+    {0.0f, kPulseGain, 0.0f, 0.0f, 0.49f}, // PULSE (square)
+    {0.0f, kPulseGain, 0.0f, 0.0f, 0.30f}, // WIDE
+    {0.0f, 0.9f, 0.0f, 0.0f, 0.13f},       // NARROW
+    {0.0f, 0.0f, 0.0f, 0.0f, 0.49f},       // SAW+PLS: gains follow OSC MIX
+    {0.0f, 0.0f, 0.0f, 1.1f, 0.5f},        // SINE
+    {-1.0f, 0.0f, 0.0f, 0.0f, 0.5f},       // RAMP (falling saw)
+    {0.55f, 0.45f, 0.0f, 0.0f, 0.49f},     // DETUNE: plus a second saw 12 cents up
+};
+// OSC 2 and 3, in panel order.
+constexpr unsigned kWaveMap23[8] = {0, 1, 2, 3, 4, 5, 7, 8};
+
+void applyWave(ClassicOsc& o, const WaveSpec& w) {
+    o.setWaves(w.saw, w.pulse, w.tri, w.sine);
+    o.width = pulseWidth(w.width);
+}
+std::vector<std::string> wave23Names() { return {"SAW", "TRI", "SHARK", "PULSE", "WIDE", "NARROW", "SINE", "RAMP"}; }
+std::vector<std::string> semitoneNames() {
+    std::vector<std::string> v;
+    for (int s = -12; s <= 12; ++s) v.push_back((s > 0 ? "+" : "") + std::to_string(s));
+    return v;
+}
+} // namespace
+
+LadderMonoEngine::LadderMonoEngine() : VaEngineBase("ladder_mono", "LADDER MONO", EngineCategory::VirtualAnalog, 1) {
+    using namespace ladder_param;
+    info_.version = "2.0.0";
+    info_.tagline = "3-OSC LADDER MONSTER";
+
+    section("OSC 1");
+    ix_.wave = addEnum(kWave, "WAVE", {"SAW", "TRI", "SHARK", "PULSE", "WIDE", "NARROW", "SAW+PLS", "SINE", "RAMP", "DETUNE"}, 6);
+    ix_.range1 = addEnum(kRange1, "RANGE", {"32'", "16'", "8'", "4'", "2'"}, 2);
+    ix_.oscMix = add(kOscMix, "OSC MIX", 0.0f, 1.0f, 0.5f);
+    ix_.sub = add(kSub, "SUB", 0.0f, 1.0f, 0.0f);
+    ix_.drift = add(kDrift, "DRIFT", 0.0f, 1.0f, 0.25f);
+    section("OSC 2");
+    ix_.wave2 = addEnum(kWave2, "2 WAVE", wave23Names(), 0);
+    ix_.range2 = addEnum(kRange2, "2 RANGE", {"32'", "16'", "8'", "4'", "2'"}, 2);
+    ix_.semi2 = addEnum(kSemi2, "2 SEMI", semitoneNames(), 12);
+    ix_.fine2 = add(kFine2, "2 FINE", -50.0f, 50.0f, 6.0f, "c");
+    ix_.sync = addEnum(kSync, "2 SYNC", {"OFF", "ON"}, 0);
+    section("OSC 3");
+    ix_.wave3 = addEnum(kWave3, "3 WAVE", wave23Names(), 0);
+    ix_.range3 = addEnum(kRange3, "3 RANGE", {"LO", "32'", "16'", "8'", "4'", "2'"}, 3);
+    ix_.semi3 = addEnum(kSemi3, "3 SEMI", semitoneNames(), 12);
+    ix_.fine3 = add(kFine3, "3 FINE", -50.0f, 50.0f, -7.0f, "c");
+    ix_.keys3 = addEnum(kKeys3, "3 KEYS", {"OFF", "ON"}, 1);
+    ix_.loRate = addExp(kLoRate, "3 LO RATE", 0.05f, 40.0f, 5.0f, "Hz");
+    section("MIXER");
+    ix_.level1 = add(kLevel1, "1 LEVEL", 0.0f, 1.0f, 1.0f);
+    ix_.level2 = add(kLevel2, "2 LEVEL", 0.0f, 1.0f, 0.0f); // off: songs stored before OSC 2 existed keep their sound
+    ix_.level3 = add(kLevel3, "3 LEVEL", 0.0f, 1.0f, 0.0f);
+    ix_.noise = add(kNoise, "NOISE", 0.0f, 1.0f, 0.0f);
+    ix_.color = addEnum(kNoiseColor, "COLOR", {"WHITE", "PINK"}, 0);
+    ix_.feedback = add(kFeedback, "FEEDBACK", 0.0f, 1.0f, 0.0f);
+    ix_.drive = add(kDrive, "DRIVE", 0.0f, 1.0f, 0.2f);
+    section("MOD");
+    ix_.modMix = add(kModMix, "OSC3-NOIS", 0.0f, 1.0f, 0.0f);
+    ix_.pitchMod = add(kPitchMod, "PITCH MOD", 0.0f, 1.0f, 0.0f);
+    ix_.filtMod = add(kFiltMod, "FILT MOD", 0.0f, 1.0f, 0.0f);
+    ix_.vibRate = add(kVibRate, "VIB RATE", 2.0f, 9.0f, 5.5f, "Hz");
+    ix_.envOsc2 = add(kEnvOsc2, "ENV>OSC2", 0.0f, 1.0f, 0.0f);
+    ix_.envPitch = add(kEnvPitch, "ENV>PITCH", -1.0f, 1.0f, 0.0f);
+    section("FILTER");
+    ix_.cutoff = add(kCutoff, "CUTOFF", 40.0f, 12000.0f, 900.0f, "Hz");
+    ix_.reson = add(kResonance, "RESON", 0.0f, 0.95f, 0.3f);
+    ix_.slope = addEnum(kSlope, "SLOPE", {"24 DB", "18 DB", "12 DB", "6 DB"}, 0);
+    ix_.filtEnv = add(kFiltEnv, "FILT ENV", 0.0f, 1.0f, 0.6f);
+    ix_.ktrack = add(kKTrack, "KTRACK", 0.0f, 1.0f, 0.5f);
+    ix_.velCut = add(kVelCut, "VEL>CUT", 0.0f, 1.0f, 0.2f);
+    ix_.spacing = add(kSpacing, "SPACING", 0.0f, 1.0f, 0.0f);
+    ix_.width = add(kWidth, "WIDTH", 0.0f, 1.0f, 0.0f);
+    section("CONTOUR");
+    ix_.contour = addEnum(kContour, "CONTOUR", {"AS AMP", "OWN"}, 0);
+    ix_.fA = addExp(kFAttack, "F ATTACK", 0.001f, 5.0f, 0.003f, "s");
+    ix_.fD = addExp(kFDecay, "F DECAY", 0.01f, 10.0f, 0.35f, "s");
+    ix_.fS = add(kFSustain, "F SUSTAIN", 0.0f, 1.0f, 0.3f);
+    ix_.fR = addExp(kFRelease, "F RELEASE", 0.005f, 10.0f, 0.25f, "s");
+    section("AMP");
+    ix_.a = add(kAttack, "ATTACK", 0.001f, 2.0f, 0.005f, "s");
+    ix_.d = add(kDecay, "DECAY", 0.01f, 3.0f, 0.25f, "s");
+    ix_.s = add(kSustain, "SUSTAIN", 0.0f, 1.0f, 0.7f);
+    ix_.r = addExp(kRelease, "RELEASE", 0.005f, 10.0f, 0.2f, "s");
+    ix_.velocity = add(kVelocity, "VELOCITY", 0.0f, 1.0f, 0.8f);
+    ix_.volume = add(kVolume, "VOLUME", 0.0f, 1.0f, 0.8f);
+    section("GLIDE");
+    ix_.glide = add(kGlide, "GLIDE", 0.0f, 2.0f, 0.1f, "s");
+    ix_.glideMode = addEnum(kGlideMode, "GLD MODE", {"ALWAYS", "LEGATO"}, 0);
+    ix_.trigger = addEnum(kTrigger, "TRIGGER", {"MULTI", "SINGLE"}, 0);
+    section("MACRO");
+    ix_.macroCutoff = add(kMacroCutoff, "CUTOFF", 0.0f, 1.0f, 0.7f);
+    aliasMacro(kMacroResonance, "RESO", kResonance);
+    aliasMacro(kMacroDrive, "DRIVE", kDrive);
+    aliasMacro(kMacroGlide, "GLIDE", kGlide);
 }
 
-bool LadderMonoEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
-    if (sampleRate < info_.minSampleRate || sampleRate > info_.maxSampleRate) return false;
-    sampleRate_ = sampleRate;
-    for (Oscillator* o : {&oscA_, &oscB_, &oscC_, &sub_}) o->setSampleRate(sampleRate);
-    ampEnv_.setSampleRate(sampleRate);
-    filtEnv_.setSampleRate(sampleRate);
-    blockBuffer_.assign(maxBlockSize, 0.0f);
-    for (OnePoleSmoother* s : {&smCutoff_, &smResonance_, &smDrive_, &smGlide_}) {
-        s->setSampleRate(sampleRate);
-        s->setTimeConstant(0.01f);
-    }
-    smCutoff_.reset(params_.getReal(ladder_param::kMacroCutoff));
-    smResonance_.reset(params_.getReal(ladder_param::kMacroResonance));
-    smDrive_.reset(params_.getReal(ladder_param::kMacroDrive));
-    smGlide_.reset(params_.getReal(ladder_param::kMacroGlide));
-    masterVolume_ = params_.getReal(ladder_param::kVolume);
-    ampEnv_.setAttack(params_.getReal(ladder_param::kAttack));
-    ampEnv_.setDecay(params_.getReal(ladder_param::kDecay));
-    ampEnv_.setSustain(params_.getReal(ladder_param::kSustain));
-    ampEnv_.setRelease(0.2f);
-    filtEnv_.setAttack(params_.getReal(ladder_param::kAttack));
-    filtEnv_.setDecay(params_.getReal(ladder_param::kDecay));
-    filtEnv_.setSustain(params_.getReal(ladder_param::kSustain));
-    filtEnv_.setRelease(0.2f);
+bool LadderMonoEngine::onInitialize() {
+    const float tickRate = sampleRate() * kInvTick;
+    ampEnv_.setSampleRate(tickRate);
+    filtEnv_.setSampleRate(tickRate);
+    for (Channel& c : ch_) c.hp.setHz(5.0f, invSampleRate());
+    sub_.setWaves(0.0f, 0.0f, 0.0f, 1.0f);
+    onReset();
     return true;
 }
 
-void LadderMonoEngine::reset() {
-    stackSize_ = 0;
-    pedaled_.fill(false);
-    ampEnv_.reset();
-    filtEnv_.reset();
-    ladder_.fill(0.0f);
-    oscA_.reset();
-    oscB_.reset();
-    oscC_.reset();
-    sub_.reset();
-    currentFreq_ = 0.0f;
-    targetFreq_ = 0.0f;
-    vibratoRamp_ = 0.0f;
-    sustain_ = false;
+void LadderMonoEngine::onReset() {
+    // Free-running oscillators: never in phase, but the same after every reset.
+    osc1_.phase = 0x52000000u; osc1b_.phase = 0x83000000u; osc2_.phase = 0xb5000000u;
+    osc3_.phase = 0xc1000000u; sub_.phase = 0x09000000u;
+    rng_.seed(3);
+    for (unsigned i = 0; i < 3; ++i) { drift_[i].seed(11u + i); drift_[i].reset(0x40000000u * i); }
+    vib_.reset();
+    pink_.reset();
+    for (Channel& c : ch_) c.reset();
+    sounded_ = stereo_ = false;
+    out_ = mod3_ = 0.0f;
 }
 
-float LadderMonoEngine::stackTopFrequency() const {
-    if (stackSize_ == 0) return 0.0f;
-    return static_cast<float>(noteToFrequency(noteStack_[stackSize_ - 1]));
+void LadderMonoEngine::updateEnvelopes() {
+    ampEnv_.setAdsr(target(ix_.a), target(ix_.d), target(ix_.s), target(ix_.r));
+    if (pi(ix_.contour) == 0) filtEnv_.setAdsr(target(ix_.a), target(ix_.d), target(ix_.s), target(ix_.r));
+    else filtEnv_.setAdsr(target(ix_.fA), target(ix_.fD), target(ix_.fS), target(ix_.fR));
 }
 
-void LadderMonoEngine::pushNote(int note) {
-    if (stackSize_ > 0 && noteStack_[stackSize_ - 1] == note) {
+void LadderMonoEngine::onParameter(unsigned i) {
+    if (i == ix_.a || i == ix_.d || i == ix_.s || i == ix_.r || i == ix_.contour || i == ix_.fA || i == ix_.fD ||
+        i == ix_.fS || i == ix_.fR)
+        updateEnvelopes();
+    else if (i == ix_.trigger) setVoiceMode(pi(ix_.trigger) == 0 ? VoiceMode::Mono : VoiceMode::Legato);
+    else if (i == ix_.wave) applyWave(osc1_, kWaves1[pi(ix_.wave)]);
+    else if (i == ix_.wave2) applyWave(osc2_, kWaves1[kWaveMap23[pi(ix_.wave2)]]);
+    else if (i == ix_.wave3) applyWave(osc3_, kWaves1[kWaveMap23[pi(ix_.wave3)]]);
+}
+
+void LadderMonoEngine::voiceStart(unsigned, int note, float velocity, bool legato) {
+    note_ = static_cast<float>(note);
+    const bool overlapped = held_;
+    // The pitch slides from the last note, except the very first one after a reset.
+    if (!sounded_ || (pi(ix_.glideMode) == 1 && !overlapped)) pitch_ = note_;
+    if (!active_) {
+        for (Channel& c : ch_) { c.reset(); if (target(ix_.reson) > 0.8f) c.ladder.excite(); }
+        amp_.snap(0.0f);
+        velNow_ = velocity;
+        out_ = 0.0f;
+    }
+    if (!legato || !active_) {
+        velocity_ = velocity;
         ampEnv_.noteOn();
         filtEnv_.noteOn();
-        vibratoRamp_ = 0.0f;
-        return;
+        vib_.startFade();
     }
-    if (stackSize_ < kMaxStack) {
-        noteStack_[stackSize_] = note;
-        pedaled_[stackSize_] = false;
-        ++stackSize_;
+    held_ = sounded_ = active_ = true;
+}
+
+void LadderMonoEngine::voiceRelease(unsigned) {
+    held_ = false;
+    ampEnv_.noteOff();
+    filtEnv_.noteOff();
+}
+
+void LadderMonoEngine::voiceKill(unsigned) {
+    held_ = active_ = false;
+    ampEnv_.reset();
+    filtEnv_.reset();
+    amp_.snap(0.0f);
+}
+
+void LadderMonoEngine::onControl() {
+    if (pi(ix_.wave) == 6) { // SAW+PLS: OSC MIX is live
+        const float m = p(ix_.oscMix);
+        osc1_.setWaves(1.0f - m, kPulseGain * m, 0.0f);
+    }
+}
+
+void LadderMonoEngine::voiceControl(unsigned) {
+    if (!ampEnv_.active() && amp_.value <= 1.0e-6f) { active_ = false; return; }
+    const bool fresh = amp_.value == 0.0f && out_ == 0.0f;
+    const float dt = tickSeconds();
+    velNow_ += (velocity_ - velNow_) * 0.12f; // ~3 ms
+    const float invSr2 = 0.5f * invSampleRate();
+    auto to = [&](Ramp& r, float target) { if (fresh) r.snap(target); else r.to(target, kInvTick); };
+
+    // --- pitch ---
+    const float fe = filtEnv_.next();
+    const float glide = p(ix_.glide);
+    if (glide > 0.0005f) pitch_ += (note_ - pitch_) * (1.0f - exp2Fast(-1.4426950f * dt / glide));
+    else pitch_ = note_;
+    const float vib = vib_.tick(p(ix_.vibRate), dt, LfoShape::Sine, 0.35f) * modWheel() * 0.5f;
+    const float ep = p(ix_.envPitch);
+    const float base = pitch_ + bend() + vib + 60.0f * ep * std::fabs(ep) * fe;
+    const float wander = p(ix_.drift) * 0.10f; // up to 10 cents
+    const float d1 = drift_[0].tick(0.31f, dt, LfoShape::SmoothRandom) * wander;
+    const float d2 = drift_[1].tick(0.23f, dt, LfoShape::SmoothRandom) * wander;
+    const float d3 = drift_[2].tick(0.17f, dt, LfoShape::SmoothRandom) * wander;
+    const float n1 = base + d1 + 12.0f * static_cast<float>(pi(ix_.range1) - 2);
+    const float hz1 = noteToHz(n1);
+    osc1_.f.setHz(hz1, invSr2);
+    sub_.f.setHz(0.5f * hz1, invSr2);
+    const bool detuned = pi(ix_.wave) == 9;
+    if (detuned) osc1b_.f.setHz(hz1 * 1.007f, invSr2);
+    osc2_.f.setHz(noteToHz(base + d2 + static_cast<float>(12 * (pi(ix_.range2) - 2) + pi(ix_.semi2) - 12) +
+                           0.01f * p(ix_.fine2) + 36.0f * p(ix_.envOsc2) * fe), invSr2);
+    const int r3 = pi(ix_.range3);
+    const float keys3 = pi(ix_.keys3) != 0 ? base : 60.0f;
+    const float semi3 = static_cast<float>(pi(ix_.semi3) - 12) + 0.01f * p(ix_.fine3);
+    if (r3 == 0) osc3_.f.setHz(p(ix_.loRate) * semisToRatio(keys3 - 60.0f), invSr2);
+    else osc3_.f.setHz(noteToHz(keys3 + d3 + static_cast<float>(12 * (r3 - 3)) + semi3), invSr2);
+    syncOn_ = pi(ix_.sync) != 0;
+
+    // --- mixer ---
+    const float l1 = p(ix_.level1), l2 = p(ix_.level2), l3 = r3 == 0 ? 0.0f : p(ix_.level3); // LO only modulates
+    const float ls = p(ix_.sub) * 0.9f, ln = p(ix_.noise);
+    to(l1_, l1);
+    to(l1b_, detuned ? 0.5f * l1 : 0.0f);
+    to(l2_, l2);
+    to(l3_, l3);
+    to(ls_, ls);
+    to(ln_, ln * 0.9f);
+    const float fb = p(ix_.feedback);
+    to(fb_, 2.2f * fb * fb + 0.4f * fb);
+    const float drive = p(ix_.drive);
+    // DRIVE overdrives the mixer stage and, less, the ladder behind it. Low
+    // settings leave the ladder linear, so the resonance rings free.
+    const float g = 0.45f * exp2Fast(3.8f * drive);
+    const float scale = 0.30f * exp2Fast(1.9f * drive);
+    to(gain_, g);
+    to(scale_, scale);
+    to(bias_, 0.35f * drive * drive);
+
+    // --- filter ---
+    const float reson = p(ix_.reson) * (1.0f / 0.95f);
+    const float k = kFeedbackMax * reson;
+    to(k_, k);
+    const float amount = p(ix_.filtEnv);
+    const float mc = p(ix_.macroCutoff);
+    const float knob = 0.06f + mc * (1.3f + 1.64f * mc); // 1 at 0.46, x3 at the top
+    const float oct = 5.0f * amount * (0.55f + 0.45f * amount) * fe + p(ix_.ktrack) * (base - 60.0f) * kInv12 +
+                      p(ix_.velCut) * (velNow_ - 0.75f) * 4.0f + 1.5f * pressure();
+    const float fc = clampf(p(ix_.cutoff) * knob * exp2Fast(oct), 16.0f, 18000.0f);
+    // The saturating stages slow down as the oscillation grows: hold its pitch.
+    const float tune = k > 4.0f ? 1.0f + 0.045f * (k - 4.0f) : 1.0f;
+    const float spacing = p(ix_.spacing), width = p(ix_.width);
+    const bool wasStereo = stereo_;
+    stereo_ = spacing > 1.0e-3f || width > 1.0e-3f;
+    if (stereo_ && !wasStereo) { ch_[1] = ch_[0]; f_[1] = f_[0]; } // both start equal: no click
+    if (stereo_) {
+        const float s = semisToRatio(12.0f * spacing);
+        to(f_[0], tanPi(clampf(fc / s, 16.0f, 18000.0f) * invSr2) * tune);
+        to(f_[1], tanPi(clampf(fc * s, 16.0f, 18000.0f) * invSr2) * tune);
     } else {
-        for (unsigned int i = 1; i < kMaxStack; ++i) {
-            noteStack_[i - 1] = noteStack_[i];
-            pedaled_[i - 1] = pedaled_[i];
+        to(f_[0], tanPi(fc * invSr2) * tune);
+    }
+    to(width_, width);
+    pole_ = 3u - static_cast<unsigned>(pi(ix_.slope));
+
+    // --- modulation ---
+    const float pm = p(ix_.pitchMod), fm = p(ix_.filtMod);
+    pitchDepth_ = pm * pm * 2.0f; // octaves
+    filtDepth_ = fm * 4.0f;
+    modMix_ = p(ix_.modMix);
+    audioMod_ = pitchDepth_ > 1.0e-5f || filtDepth_ > 1.0e-4f;
+    // At audio rate the swing raises the mean pitch: retune. In the LO range it
+    // is a vibrato or a siren, which is centred already.
+    if (pitchDepth_ > 1.0e-5f && r3 != 0) {
+        const float depth = pitchDepth_ * (1.0f - modMix_);
+        if (tuned_.depth != depth || tuned_.wave != pi(ix_.wave3)) {
+            pitchMean_ = 1.0f / osc3_.meanRatio(depth);
+            tuned_ = {depth, pi(ix_.wave3)};
         }
-        noteStack_[kMaxStack - 1] = note;
-        pedaled_[kMaxStack - 1] = false;
+        pitchTune_ = pitchMean_;
+    } else {
+        pitchTune_ = 1.0f;
     }
-    targetFreq_ = stackTopFrequency();
-    if (currentFreq_ <= 0.0f) {
-        currentFreq_ = targetFreq_; // first note: no glide from silence
-        oscA_.setFrequency(currentFreq_);
-        oscB_.setFrequency(currentFreq_);
-        oscC_.setFrequency(currentFreq_);
-        sub_.setFrequency(currentFreq_ * 0.5f);
-    }
-    ampEnv_.noteOn();
-    filtEnv_.noteOn();
-    vibratoRamp_ = 0.0f;
+
+    // --- loudness ---
+    // DRIVE and the mixer change the colour, not the level: divide by what the
+    // saturator makes of the summed sources.
+    const float power = l1 * l1 * (detuned ? 1.4f : 1.0f) + l2 * l2 + l3 * l3 + ls * ls + 0.3f * ln * ln;
+    const float level = tanhFast(std::sqrt(power) * 0.95f * g) * scale;
+    const float post = (0.80f - 0.20f * drive) / std::sqrt(level * level + 0.025f); // the floor is for the bare resonance
+    const float vel = 1.0f - p(ix_.velocity) * (1.0f - velNow_);
+    amp_.to(ampEnv_.next() * vel * p(ix_.volume) * post, kInvTick);
 }
 
-void LadderMonoEngine::removeNote(int note) {
-    for (unsigned int i = 0; i < stackSize_; ++i) {
-        if (noteStack_[i] == note) {
-            if (sustain_) {
-                pedaled_[i] = true;
-                return;
+void LadderMonoEngine::voiceRender(unsigned, float* l, float* r, unsigned n) {
+    const bool pink = pi(ix_.color) != 0;
+    auto live = [](const Ramp& x) { return x.value > 1.0e-5f || x.inc > 0.0f; };
+    const bool useNoise = live(ln_) || (audioMod_ && modMix_ > 0.0f);
+    const bool use1b = live(l1b_), use2 = live(l2_), use3 = audioMod_ || live(l3_), useSub = live(ls_);
+    const bool stereo = stereo_;
+    for (unsigned i = 0; i < n; ++i) {
+        const float g = gain_.next(), k = k_.next(), bias = bias_.next();
+        const float fl = f_[0].next(), fr = stereo ? f_[1].next() : 0.0f, width = width_.next();
+        const float l1 = l1_.next(), l1b = l1b_.next(), l2 = l2_.next(), l3 = l3_.next();
+        const float ls = ls_.next(), ln = ln_.next(), fb = fb_.next();
+        float noise = 0.0f;
+        if (useNoise) {
+            noise = rng_.next();
+            if (pink) noise = pink_.process(noise) * 1.8f;
+        }
+        const float biasOut = tanhFast(bias);
+        const float comp = scale_.next() * (1.0f + 0.4f * k); // gives back part of the bass the feedback takes
+        // The feedback patch: output into the mixer, saturated like its input stage.
+        const float fixed = ln * noise + fb * satCubic(out_);
+        float yl[2], yr[2];
+        for (unsigned h = 0; h < 2; ++h) {
+            float x = fixed, side = 0.0f, open = 1.0f;
+            if (use3) {
+                const float m3 = osc3_.next();
+                x += l3 * m3;
+                side = -l3 * m3;
+                mod3_ = m3;
             }
-            for (unsigned int j = i + 1; j < stackSize_; ++j) {
-                noteStack_[j - 1] = noteStack_[j];
-                pedaled_[j - 1] = pedaled_[j];
-            }
-            --stackSize_;
-            if (stackSize_ > 0) {
-                targetFreq_ = stackTopFrequency(); // legato return to the held note
+            const std::uint32_t master = osc1_.phase;
+            if (audioMod_) {
+                const float m = lerp(mod3_, noise, modMix_);
+                const float ratio = pitchTune_ * exp2Mod(m * pitchDepth_);
+                open = exp2Mod(m * filtDepth_);
+                if (use2) {
+                    const float o = l2 * (syncOn_ ? osc2_.nextSyncFm(ratio, master, osc1_.scaled(ratio))
+                                                  : osc2_.nextFm(ratio));
+                    x += o;
+                    side += o;
+                }
+                x += l1 * osc1_.nextFm(ratio);
             } else {
-                ampEnv_.noteOff();
-                filtEnv_.noteOff();
+                if (use2) {
+                    const float o = l2 * (syncOn_ ? osc2_.nextSync(master, osc1_.f) : osc2_.next());
+                    x += o;
+                    side += o;
+                }
+                x += l1 * osc1_.next();
             }
-            return;
+            if (use1b) x += l1b * osc1b_.next();
+            if (useSub) x += ls * sub_.next();
+            float cl = fl, cr = fr;
+            if (audioMod_) { cl = clampf(fl * open, 0.0005f, 1.0f); cr = clampf(fr * open, 0.0005f, 1.0f); }
+            if (stereo) {
+                side *= width;
+                ch_[0].ladder.tick((tanhFast((x + side) * g + bias) - biasOut) * comp, cl, k);
+                ch_[1].ladder.tick((tanhFast((x - side) * g + bias) - biasOut) * comp, cr, k);
+                yr[h] = ch_[1].ladder.pole(pole_);
+            } else {
+                ch_[0].ladder.tick((tanhFast(x * g + bias) - biasOut) * comp, cl, k);
+            }
+            yl[h] = ch_[0].ladder.pole(pole_);
         }
-    }
-}
-
-void LadderMonoEngine::noteOn(int note, float velocity, std::uint32_t /*sampleOffset*/) {
-    if (note < 0 || note > 127) return;
-    velocity_ = velocity;
-    pushNote(note);
-}
-
-void LadderMonoEngine::noteOff(int note, std::uint32_t /*sampleOffset*/) {
-    removeNote(note);
-}
-
-void LadderMonoEngine::handleEvent(const MidiEvent& event) {
-    switch (event.type) {
-    case MidiEventType::NoteOn:
-        if (event.data2 > 0) noteOn(event.data1, event.data2 / 127.0f, event.sampleOffset);
-        else noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::NoteOff:
-        noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::PitchBend:
-        pitchBend_ = event.pitchBend;
-        break;
-    case MidiEventType::ControlChange:
-        if (event.data1 == 1) modWheel_ = event.data2 / 127.0f;
-        else if (event.data1 == 64) sustain_ = event.data2 >= 64;
-        else if (event.data1 == 123 || event.data1 == 120) reset();
-        else if (event.data1 >= 21 && event.data1 <= 24)
-            setParameter(event.data1, event.data2 / 127.0f);
-        break;
-    default:
-        break;
-    }
-}
-
-void LadderMonoEngine::setParameter(ParameterId id, float normalizedValue) {
-    params_.setNormalized(id, normalizedValue);
-    switch (id) {
-    case ladder_param::kMacroCutoff: smCutoff_.setTarget(params_.getReal(id)); break;
-    case ladder_param::kMacroResonance: smResonance_.setTarget(params_.getReal(id)); break;
-    case ladder_param::kMacroDrive: smDrive_.setTarget(params_.getReal(id)); break;
-    case ladder_param::kMacroGlide: smGlide_.setTarget(params_.getReal(id)); break;
-    case ladder_param::kVolume: masterVolume_ = params_.getReal(id); break;
-    case ladder_param::kAttack:
-        ampEnv_.setAttack(params_.getReal(id));
-        filtEnv_.setAttack(params_.getReal(id));
-        break;
-    case ladder_param::kDecay:
-        ampEnv_.setDecay(params_.getReal(id));
-        filtEnv_.setDecay(params_.getReal(id));
-        break;
-    case ladder_param::kSustain:
-        ampEnv_.setSustain(params_.getReal(id));
-        filtEnv_.setSustain(params_.getReal(id));
-        break;
-    default: break;
-    }
-}
-
-float LadderMonoEngine::getParameter(ParameterId id) const {
-    return params_.getNormalized(id);
-}
-
-// Four cascaded one-poles with global feedback (Moog-style ladder), driven
-// input, bounded coefficients. resonance 0..0.95 -> feedback 0..4 with a
-// compensation gain that keeps the passband near unity.
-float LadderMonoEngine::ladderLowpass(float in, float cutoffHz, float resonance) {
-    const float sr = static_cast<float>(sampleRate_);
-    float fc = std::clamp(cutoffHz, 30.0f, sr * 0.4f);
-    // One-pole coefficient, more accurate than the linear approx at high fc.
-    float a = 1.0f - std::exp(-2.0f * 3.14159265f * fc / sr);
-    if (a > 0.9f) a = 0.9f;
-    const float fb = resonance * 4.0f; // 0..3.8, below self-oscillation with drive bounded
-    // Saturate the feedback path (cheap rational tanh, hard-limited at +-1).
-    // With a linear feedback the loop is unstable at high cutoff + high
-    // resonance (unit delay, one-pole coefficient up to 0.9) and the state
-    // diverges to inf/NaN. Bounded feedback keeps |x| <= |in| + fb, and every
-    // pole is a convex average of x, so the whole ladder stays bounded.
-    const float y = ladder_[kPoles - 1];
-    const float fbSat = (y >= 3.0f) ? 1.0f : (y <= -3.0f) ? -1.0f : y * (27.0f + y * y) / (27.0f + 9.0f * y * y);
-    float x = in - fb * fbSat;
-    for (unsigned int p = 0; p < kPoles; ++p) {
-        ladder_[p] += a * (x - ladder_[p]);
-        x = ladder_[p];
-    }
-    const float comp = 1.0f / (1.0f + 0.5f * fb); // tame the resonance peak
-    return x * comp;
-}
-
-void LadderMonoEngine::process(float* left, float* right, unsigned int frames) {
-    if (frames > blockBuffer_.size()) frames = static_cast<unsigned int>(blockBuffer_.size());
-    float* buf = blockBuffer_.data();
-    for (unsigned int i = 0; i < frames; ++i) buf[i] = 0.0f;
-
-    if (stackSize_ == 0 && !ampEnv_.active()) return;
-
-    const int wave = static_cast<int>(std::lround(params_.getReal(ladder_param::kWave)));
-    const float oscMix = params_.getReal(ladder_param::kOscMix);
-    const float subMix = params_.getReal(ladder_param::kSub);
-    const float baseCutoff = params_.getReal(ladder_param::kCutoff);
-    const float filtEnvAmt = params_.getReal(ladder_param::kFiltEnv);
-    const float kTrack = params_.getReal(ladder_param::kKTrack);
-    const float bendSt = pitchBend_ / 8192.0f * 2.0f; // +/-2 st, preserved
-    const float sr = static_cast<float>(sampleRate_);
-    const float vibInc = 5.5f / sr;
-    const float vibRampInc = 1.0f / (0.4f * sr);
-
-    for (unsigned int i = 0; i < frames; ++i) {
-        const float cutScale = 0.15f + 1.85f * smCutoff_.process();
-        const float reso = smResonance_.process();
-        const float driveAmt = smDrive_.process();
-        const float glide = smGlide_.process();
-
-        if (glide > 0.0001f && targetFreq_ > 0.0f) {
-            float k = 1.0f - std::exp(-1.0f / (glide * sr));
-            currentFreq_ += (targetFreq_ - currentFreq_) * k;
-        } else if (targetFreq_ > 0.0f) {
-            currentFreq_ = targetFreq_;
-        }
-
-        vibratoPhase_ += vibInc;
-        if (vibratoPhase_ >= 1.0f) vibratoPhase_ -= 1.0f;
-        if (vibratoRamp_ < 1.0f) vibratoRamp_ += vibRampInc;
-        // CC 1 vibrato: up to +/-0.5 st at full wheel, delayed after note-on.
-        float vibSt = modWheel_ * vibratoRamp_ * 0.5f * std::sin(2.0f * 3.14159265f * vibratoPhase_);
-
-        float freq = currentFreq_ * std::pow(2.0f, (bendSt + vibSt) / 12.0f);
-        if (freq < 1.0f) freq = 1.0f;
-        if (freq > sr * 0.45f) freq = sr * 0.45f;
-        oscA_.setFrequency(freq);
-        oscB_.setFrequency(freq);
-        oscC_.setFrequency(freq * 1.007f); // ~12 cents detuned third
-        sub_.setFrequency(freq * 0.5f);
-        oscA_.setWaveform(OscWaveform::Saw);
-        oscB_.setWaveform(OscWaveform::Square);
-        oscB_.setPulseWidth(0.5f);
-        oscC_.setWaveform(OscWaveform::Saw);
-
-        float saw = oscA_.processSample();
-        float pls = oscB_.processSample();
-        float src;
-        switch (wave) {
-        case 0: src = saw; break;
-        case 1: src = pls; break;
-        case 3: { // DETUNE: two saws + pulse, bounded
-            float det = oscC_.processSample();
-            src = 0.45f * (saw + det) + 0.4f * pls;
-            break;
-        }
-        default: src = (1.0f - oscMix) * saw + oscMix * pls; break; // SAW+PLS
-        }
-        if (subMix > 0.0f) src += subMix * 0.6f * sub_.processSample();
-
-        const float amp = ampEnv_.process();
-        const float fe = filtEnv_.process();
-        // Keyboard tracking around C4 (note 60): +-2 octaves at full KTRACK.
-        const int topNote = stackSize_ > 0 ? noteStack_[stackSize_ - 1] : 60;
-        const float kt = (topNote - 60) / 24.0f; // -2.5 .. +2.5 octaves-ish
-        float cut = baseCutoff * cutScale * (1.0f + 5.0f * filtEnvAmt * fe) *
-                    std::pow(2.0f, kTrack * kt * 0.5f);
-        // Drive shapes the mixer input; the ladder's tanh-bounded feedback
-        // keeps the output finite at any resonance/drive combination.
-        float driven = std::tanh(src * (1.0f + 3.0f * driveAmt));
-        float out = ladderLowpass(driven, cut, reso) * amp * velocity_ * masterVolume_;
-        buf[i] += std::clamp(out, -1.0f, 1.0f);
-    }
-
-    for (unsigned int i = 0; i < frames; ++i) {
-        left[i] += buf[i];
-        right[i] += buf[i];
+        const float amp = amp_.next();
+        const float vl = ch_[0].hp.hp(ch_[0].decim.process(yl[0], yl[1])) * amp;
+        const float vr = stereo ? ch_[1].hp.hp(ch_[1].decim.process(yr[0], yr[1])) * amp : vl;
+        out_ = 0.5f * (vl + vr);
+        l[i] += vl;
+        r[i] += vr;
     }
 }
 

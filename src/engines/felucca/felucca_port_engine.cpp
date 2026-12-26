@@ -1,298 +1,396 @@
 #include "engines/felucca/felucca_port_engine.h"
 
-#include "engines/felucca/felucca_bridge.h"
-
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <string>
+#include <vector>
 
 namespace zero {
 
+using namespace dsp;
+
+namespace {
+
 namespace felucca_param {
-// 1..8 mirror the upstream EDIT params E0..E7.
-constexpr ParameterId kE0 = 1, kE1 = 2, kE2 = 3, kE3 = 4, kE4 = 5, kE5 = 6, kE6 = 7, kE7 = 8;
+constexpr ParameterId kE0 = 1;                                  // 1..8: the core's EDIT params
 constexpr ParameterId kAtk = 9, kDec = 10, kSus = 11, kRel = 12;
-constexpr ParameterId kFtype = 13; // analog filter type 0..2
+constexpr ParameterId kFtype = 13;                              // analog filter type 0..2
 constexpr ParameterId kVolume = 14;
-// Macro targets (CC 21..24). ANALOG: CUT / RES / DRV / MIX.
-// PHASE: DCW / FOLD / WAVE2 / DTN (phase distortion + second wave live).
-constexpr ParameterId kMacro21 = 21, kMacro22 = 22, kMacro23 = 23, kMacro24 = 24;
+constexpr ParameterId kVoiceMode = 30, kGlide = 31, kStack = 32, kDetune = 33, kSpread = 34, kDrift = 35, kSub = 36;
+constexpr ParameterId kFilter = 40, kCutoff = 41, kReso = 42, kKeyTrack = 43, kVelFilter = 44;
+constexpr ParameterId kFltEnv = 50, kFltAttack = 51, kFltDecay = 52, kFltSustain = 53, kEnvTone = 54;
+constexpr ParameterId kLfoRate = 60, kLfoShape = 61, kLfoPitch = 62, kLfoTone = 63, kLfoShapeMod = 64, kLfoFilter = 65, kLfoAmp = 66;
+constexpr ParameterId kDrive = 70;
 } // namespace felucca_param
 
-// Bridge track index for a ZERO-OS parameter id.
-static int bridgeIndexFor(int engineIndex, ParameterId id) {
-    using namespace felucca_param;
-    if (id >= kE0 && id <= kE7) return FE_P_E0 + (id - kE0);
-    switch (id) {
-    case kAtk: return FE_P_ATK;
-    case kDec: return FE_P_DEC;
-    case kSus: return FE_P_SUS;
-    case kRel: return FE_P_REL;
-    case kFtype: return FE_P_FTYPE;
-    default: return -1;
-    }
-}
+// Per core: what the adapter shows and how it treats it.
+struct Core {
+    const char* tagline;
+    EngineCategory category;
+    std::uint8_t macro[4];      // EDIT params (0..7) behind CC 21..24
+    const char* tone;           // what the core's cutoff input is called, 0 = none
+    const char* shape;          // the same for its shape input
+    float gain;                 // evens out the loudness of the six
+};
+constexpr Core kCores[FE_ENGINE_COUNT] = {
+    {"VIRTUAL ANALOG STACK", EngineCategory::VirtualAnalog, {4, 5, 6, 2}, "CUT", "PW", 0.95f},
+    {"PHASE DISTORTION", EngineCategory::VirtualAnalog, {2, 7, 1, 4}, "DCW", nullptr, 0.72f},
+    {"CONSOLE CHIP VOICES", EngineCategory::Chiptune, {7, 3, 4, 5}, "TONE", "DUTY", 0.9f},
+    {"THREE OSC CHIP SYNTH", EngineCategory::Chiptune, {5, 6, 3, 0}, "CUT", "PW", 0.95f},
+    {"TUNED NOISE MACHINE", EngineCategory::Other, {2, 3, 1, 6}, "FREQ", "COLR", 1.45f},
+    {"DRAWBARS AND ROTOR", EngineCategory::Other, {0, 4, 6, 7}, nullptr, nullptr, 0.9f},
+};
 
-// Macro id -> EDIT param id, per engine (CC 21..24 targets).
-static ParameterId macroTarget(int engineIndex, ParameterId macroId) {
-    using namespace felucca_param;
-    switch (engineIndex) {
-    case FE_ENGINE_PHASE:
-        switch (macroId) {
-        case 21: return kE2;  // DCW
-        case 22: return kE7;  // FOLD
-        case 23: return kE1;  // WAVE2
-        default: return kE4;  // DTN
-        }
-    case FE_ENGINE_LOFI:
-        switch (macroId) {
-        case 21: return kE7;  // TONE
-        case 22: return kE3;  // CRSH
-        case 23: return kE4;  // SWP
-        default: return kE5;  // VIB
-        }
-    case FE_ENGINE_TRIO:
-        switch (macroId) {
-        case 21: return kE5;  // CUT
-        case 22: return kE6;  // RES
-        case 23: return kE3;  // DTN
-        default: return kE0;  // WAVE
-        }
-    case FE_ENGINE_NOISE:
-        switch (macroId) {
-        case 21: return kE2;  // FREQ
-        case 22: return kE3;  // RES
-        case 23: return kE1;  // COLR
-        default: return kE6;  // DRFT
-        }
-    case FE_ENGINE_WHEEL:
-        switch (macroId) {
-        case 21: return kE0;  // REG
-        case 22: return kE4;  // PERC
-        case 23: return kE6;  // DRV
-        default: return kE7;  // ROTR
-        }
-    default:                  // ANALOG
-        switch (macroId) {
-        case 21: return kE4;  // CUT
-        case 22: return kE5;  // RES
-        case 23: return kE6;  // DRV
-        default: return kE2;  // MIX
-        }
-    }
-}
+// STACK: the core voices of one key, in semitones. The even ones go to the
+// left, the odd ones to the right.
+struct Stack { const char* name; std::uint8_t count; std::int8_t semis[4]; };
+constexpr Stack kStacks[] = {
+    {"OFF", 1, {0, 0, 0, 0}},     {"DUAL", 2, {0, 0, 0, 0}},     {"QUAD", 4, {0, 0, 0, 0}},
+    {"OCTAVE", 2, {0, 12, 0, 0}}, {"SUB OCT", 2, {0, -12, 0, 0}}, {"FIFTH", 2, {0, 7, 0, 0}},
+    {"POWER", 4, {0, 7, 12, -12}}, {"MAJOR", 4, {0, 4, 7, 12}},  {"MINOR", 4, {0, 3, 7, 12}},
+    {"SUS4", 4, {0, 5, 7, 12}},   {"MIN7", 4, {0, 3, 7, 10}},    {"MAJ7", 4, {0, 4, 7, 11}},
+};
+constexpr unsigned kStackCount = sizeof(kStacks) / sizeof(kStacks[0]);
+// Detune of the slots, and the phases they start at.
+constexpr float kDetuneAt[4] = {-1.0f, 1.0f, 0.42f, -0.37f};
+constexpr std::uint32_t kPhaseAt[4] = {0u, 0x5A3C1000u, 0x9E5D3000u, 0xC7317000u};
 
-// Macro labels per engine (CC 21..24), matching the targets above.
-static const char* macroLabels(int engineIndex, int i) {
-    static const char* kLabels[FE_ENGINE_COUNT][4] = {
-        {"CUT", "RES", "DRV", "MIX"},    // ANALOG
-        {"DCW", "FOLD", "WAVE2", "DTN"}, // PHASE
-        {"TONE", "CRSH", "SWP", "VIB"},  // LOFI
-        {"CUT", "RES", "DTN", "WAVE"},   // TRIO
-        {"FREQ", "RES", "COLR", "DRFT"}, // NOISE
-        {"REG", "PERC", "DRV", "ROTR"},  // WHEEL
-    };
-    return kLabels[engineIndex][i];
-}
-
-static EngineCategory categoryFor(int engineIndex) {
-    switch (engineIndex) {
-    case FE_ENGINE_LOFI:
-    case FE_ENGINE_TRIO:
-        return EngineCategory::Chiptune; // 8-bit chip voices
-    case FE_ENGINE_NOISE:
-    case FE_ENGINE_WHEEL:
-        return EngineCategory::Other;    // pitched noise / drawbar organ
-    default:
-        return EngineCategory::VirtualAnalog;
-    }
-}
-
-// EDIT param id -> macro id that aliases it (0 if none). Inverse of
-// macroTarget; used to keep both sides of an alias at one canonical value.
-static ParameterId macroForTarget(int engineIndex, ParameterId targetId) {
-    for (ParameterId m = felucca_param::kMacro21; m <= felucca_param::kMacro24; ++m)
-        if (macroTarget(engineIndex, m) == targetId) return m;
-    return 0;
-}
+} // namespace
 
 FeluccaPortEngine::FeluccaPortEngine(int engineIndex, const char* id, const char* displayName)
-    : voices_(FE_NVOICE), engineIndex_(engineIndex) {
-    info_.id = id;
-    info_.name = displayName;
-    info_.version = "0.1.0";
+    : VaEngineBase(id, displayName, kCores[engineIndex].category, kVoices), core_(engineIndex) {
+    using namespace felucca_param;
+    const Core& c = kCores[core_];
     info_.author = "Felucca-Engines (MIT) ported by ZERO-OS contributors";
     info_.license = "MIT";
-    info_.category = categoryFor(engineIndex);
-    info_.maxVoices = FE_NVOICE;
-    info_.minSampleRate = 44100.0; // the vendored tables are 44.1 kHz
-    info_.maxSampleRate = 44100.0;
+    info_.tagline = c.tagline;
+    info_.minSampleRate = info_.maxSampleRate = 44100.0; // the vendored tables are 44.1 kHz
 
+    const char* labels[8] = {};
     for (int i = 0; i < 8; ++i) {
-        const char* label = "";
-        int16_t mn = 0, mx = 127, def = 0;
-        fe_edit_desc(engineIndex, i, &label, &mn, &mx, &def);
-        bool isEnum = fe_edit_is_enum(engineIndex, i) != 0;
-        std::vector<std::string> names;
-        if (isEnum) {
-            // Upstream's name arrays are not 0-terminated; the value count is
-            // the param's min..max range.
-            const char* const* nn = fe_edit_names(engineIndex, i);
-            if (nn)
-                for (int v = mn; v <= mx && v - mn < 64; ++v) names.emplace_back(nn[v - mn]);
-        }
-        params_.define({static_cast<ParameterId>(felucca_param::kE0 + i), label,
-                        isEnum ? ParameterType::Enumerated : ParameterType::Continuous,
-                        static_cast<float>(mn), static_cast<float>(mx),
-                        static_cast<float>(def), "", names});
+        if ((i & 3) == 0) section(fe_page_title(core_, i / 4));
+        std::int16_t mn = 0, mx = 127, def = 0;
+        fe_edit_desc(core_, i, &labels[i], &mn, &mx, &def);
+        const ParameterId pid = kE0 + static_cast<ParameterId>(i);
+        // Upstream's name arrays are not 0-terminated; the value count is the
+        // param's min..max range.
+        const char* const* names = fe_edit_is_enum(core_, i) ? fe_edit_names(core_, i) : nullptr;
+        if (names) edit_[i] = addEnum(pid, labels[i], std::vector<std::string>(names, names + (mx - mn + 1)), static_cast<unsigned>(def - mn));
+        else edit_[i] = add(pid, labels[i], mn, mx, def);
     }
-    params_.define({felucca_param::kAtk, "ATK", ParameterType::Continuous, 0.0f, 127.0f, 8.0f, ""});
-    params_.define({felucca_param::kDec, "DEC", ParameterType::Continuous, 0.0f, 127.0f, 40.0f, ""});
-    params_.define({felucca_param::kSus, "SUS", ParameterType::Continuous, 0.0f, 127.0f, 100.0f, ""});
-    params_.define({felucca_param::kRel, "REL", ParameterType::Continuous, 0.0f, 127.0f, 40.0f, ""});
-    params_.define({felucca_param::kFtype, "FTYPE", ParameterType::Enumerated, 0.0f, 2.0f, 0.0f, "",
-                    {"LP", "BP", "HP"}});
-    params_.define({felucca_param::kVolume, "VOLUME", ParameterType::Continuous, 0.0f, 1.0f, 0.8f, ""});
-    // Macros: labels follow the engine's macro targets.
-    for (int i = 0; i < 4; ++i) {
-        ParameterId mid = static_cast<ParameterId>(21 + i);
-        // Macro defaults mirror the aliased EDIT param's default so both ids
-        // start at the same canonical value.
-        float def = params_.getNormalized(macroTarget(engineIndex, mid));
-        params_.define({mid, macroLabels(engineIndex, i), ParameterType::Continuous, 0.0f, 1.0f, def, ""});
-    }
+    ftype_ = addEnum(kFtype, "FTYPE", {"LP", "BP", "HP"}, 0);
+
+    section("AMP");
+    amp_[0] = add(kAtk, "ATK", 0.0f, 127.0f, 8.0f);
+    amp_[1] = add(kDec, "DEC", 0.0f, 127.0f, 40.0f);
+    amp_[2] = add(kSus, "SUS", 0.0f, 127.0f, 100.0f);
+    amp_[3] = add(kRel, "REL", 0.0f, 127.0f, 40.0f);
+
+    section("STACK");
+    std::vector<std::string> stacks;
+    for (const Stack& s : kStacks) stacks.emplace_back(s.name);
+    stack_ = addEnum(felucca_param::kStack, "STACK", stacks, 0);
+    detune_ = add(kDetune, "DETUNE", 0.0f, 60.0f, 9.0f, "ct");
+    spread_ = add(kSpread, "SPREAD", 0.0f, 1.0f, 0.0f);
+    drift_ = add(kDrift, "DRIFT", 0.0f, 1.0f, 0.0f);
+    sub_ = add(kSub, "SUB SINE", 0.0f, 1.0f, 0.0f);
+    mode_ = addEnum(kVoiceMode, "VOICE MODE", {"POLY", "MONO", "LEGATO"}, 0);
+    glide_ = add(kGlide, "GLIDE", 0.0f, 1.0f, 0.0f);
+
+    section("LADDER");
+    filter_ = addEnum(kFilter, "FLT TYPE", {"OFF", "LP24", "LP12", "BP12", "HP24"}, 0);
+    cutoff_ = addExp(kCutoff, "FLT CUT", 30.0f, 18000.0f, 2500.0f, "Hz");
+    reso_ = add(kReso, "FLT RES", 0.0f, 1.0f, 0.2f);
+    keyTrack_ = add(kKeyTrack, "FLT KEY", 0.0f, 1.0f, 0.4f);
+    velFilter_ = add(kVelFilter, "VEL>FLT", 0.0f, 1.0f, 0.0f);
+
+    section("MOD ENV");
+    fltAttack_ = addExp(kFltAttack, "ENV ATK", 0.001f, 6.0f, 0.002f, "s");
+    fltDecay_ = addExp(kFltDecay, "ENV DEC", 0.01f, 12.0f, 0.4f, "s");
+    fltSustain_ = add(kFltSustain, "ENV SUS", 0.0f, 1.0f, 0.0f);
+    fltEnv_ = add(kFltEnv, "ENV>FLT", -5.0f, 7.0f, 0.0f, "oct");
+    hasTone_ = c.tone != nullptr;
+    hasShape_ = c.shape != nullptr;
+    if (hasTone_) envTone_ = add(kEnvTone, (std::string("ENV>") + c.tone).c_str(), -1.0f, 1.0f, 0.0f);
+
+    section("LFO");
+    lfoRate_ = addExp(kLfoRate, "LFO RATE", 0.03f, 30.0f, 5.0f, "Hz");
+    lfoShape_ = addEnum(kLfoShape, "LFO SHAPE", {"SINE", "TRI", "SAW", "RAMP", "SQUARE", "S+H", "DRIFT"}, 0);
+    lfoPitch_ = add(kLfoPitch, "LFO>PITCH", -1.0f, 1.0f, 0.0f);
+    if (hasTone_) lfoTone_ = add(kLfoTone, (std::string("LFO>") + c.tone).c_str(), -1.0f, 1.0f, 0.0f);
+    if (hasShape_) lfoShapeMod_ = add(kLfoShapeMod, (std::string("LFO>") + c.shape).c_str(), -1.0f, 1.0f, 0.0f);
+    lfoFilter_ = add(kLfoFilter, "LFO>FLT", -1.0f, 1.0f, 0.0f);
+    lfoAmp_ = add(kLfoAmp, "LFO>AMP", 0.0f, 1.0f, 0.0f);
+
+    section("OUT");
+    drive2_ = add(kDrive, "DRIVE", 0.0f, 1.0f, 0.0f);
+    volume_ = add(kVolume, "VOLUME", 0.0f, 1.0f, 0.8f);
+
+    for (unsigned i = 0; i < 4; ++i) aliasMacro(21 + i, labels[c.macro[i]], kE0 + c.macro[i]);
 }
 
-FeluccaPortEngine::~FeluccaPortEngine() {
-    if (inst_) fe_destroy(inst_);
-}
+FeluccaPortEngine::~FeluccaPortEngine() { fe_destroy(inst_); }
 
-bool FeluccaPortEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
-    if (sampleRate != 44100.0) return false; // vendored tables are 44.1 kHz only
-    sampleRate_ = sampleRate;
-    voices_.setMaxVoices(FE_NVOICE);
-    if (inst_) fe_destroy(inst_);
-    inst_ = fe_create();
+bool FeluccaPortEngine::onInitialize() {
+    if (!inst_) inst_ = fe_create();
     if (!inst_) return false;
-    fe_select_engine(inst_, engineIndex_);
-    intBuf_.assign(maxBlockSize, 0);
-    blockBuffer_.assign(maxBlockSize, 0.0f);
-    // Push descriptor defaults into the bridge.
-    for (const auto& d : params_.descriptors()) applyParam(d.id);
+    fe_select_engine(inst_, core_);
+    // The filter envelope runs once per control tick.
+    for (Voice& v : v_) v.env.setSampleRate(sampleRate() / static_cast<float>(kTick));
     return true;
 }
 
-void FeluccaPortEngine::reset() {
-    voices_.allSoundOff();
+void FeluccaPortEngine::onReset() {
     if (inst_) fe_panic(inst_);
+    tick_ = 0;
+    grid_ = false;
+    lfo_.reset();
+    lfo_.seed(4321);
+    vib_.reset();
+    lfoValue_ = vibValue_ = 0.0f;
+    drive_.snap(1.0f);
+    driveBack_.snap(1.0f);
+    driveMix_.snap(0.0f);
 }
 
-void FeluccaPortEngine::noteOn(int note, float velocity, std::uint32_t /*sampleOffset*/) {
-    if (note < 0 || note > 127 || !inst_) return;
-    int slot = voices_.noteOn(note, velocity);
-    if (slot >= 0)
-        fe_note_on(inst_, slot, static_cast<uint8_t>(note),
-                   static_cast<uint8_t>(std::clamp(velocity, 0.0f, 1.0f) * 127.0f), 0);
+void FeluccaPortEngine::onParameter(unsigned index) {
+    if (index == mode_) setVoiceMode(static_cast<VoiceMode>(pi(mode_)));
+    // Four slots a key: six keys, to stay inside the CPU of a Pi Zero.
+    if (index == stack_) setVoiceLimit(kStacks[pi(stack_)].count == 4 ? 6 : kVoices);
 }
 
-void FeluccaPortEngine::noteOff(int note, std::uint32_t /*sampleOffset*/) {
-    if (!inst_) return;
-    int slot = voices_.noteOff(note);
-    if (slot < 0) return;
-    if (!voices_.slot(static_cast<unsigned int>(slot)).sustaining) fe_note_off(inst_, slot);
+void FeluccaPortEngine::voiceKill(unsigned i) {
+    Voice& v = v_[i];
+    if (inst_)
+        for (unsigned u = 0; u < kStack; ++u) fe_kill_slot(inst_, static_cast<int>(slot(i, u)));
+    v.used = v.waiting = false;
+    v.env.reset();
+    v.rng.seed(60 + i * 7);
+    for (unsigned u = 0; u < kStack; ++u) v.drift[u] = v.driftGoal[u] = 0.0f;
+    v.flt.reset();
+    for (auto& m : v.mix)
+        for (float& s : m) s = 0.0f;
+    v.pos = 0;
 }
 
-void FeluccaPortEngine::handleEvent(const MidiEvent& event) {
-    switch (event.type) {
-    case MidiEventType::NoteOn:
-        if (event.data2 > 0) noteOn(event.data1, event.data2 / 127.0f, event.sampleOffset);
-        else noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::NoteOff:
-        noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::PitchBend:
-        pitchBend_ = event.pitchBend;
-        break;
-    case MidiEventType::ControlChange:
-        if (event.data1 == 64) {
-            bool pedal = event.data2 >= 64;
-            voices_.setSustain(pedal);
-            if (!pedal && inst_)
-                for (unsigned int i = 0; i < FE_NVOICE; ++i)
-                    if (voices_.slot(i).releasing) fe_note_off(inst_, static_cast<int>(i));
-        } else if (event.data1 == 123 || event.data1 == 120) {
-            reset();
-        } else if (event.data1 >= 21 && event.data1 <= 24) {
-            // Write the macro id itself; setParameter keeps the aliased EDIT
-            // target at the same canonical value.
-            setParameter(event.data1, event.data2 / 127.0f);
-        }
-        break;
-    default:
-        break;
-    }
-}
-
-void FeluccaPortEngine::applyParam(ParameterId id) {
-    if (!inst_) return;
-    if (id == felucca_param::kVolume) {
-        masterVolume_ = params_.getReal(id);
+void FeluccaPortEngine::voiceStart(unsigned i, int note, float velocity, bool legato) {
+    Voice& v = v_[i];
+    const float from = v.used ? v.pitch : lastNote_;
+    v.note = lastNote_ = static_cast<float>(note);
+    v.pitch = target(glide_) > 0.005f ? from : v.note;
+    if (legato && v.used) {
+        for (unsigned u = 0; u < v.count; ++u) fe_set_note(inst_, static_cast<int>(slot(i, u)), static_cast<std::uint8_t>(note));
         return;
     }
-    // Macro ids alias their target EDIT param.
-    if (id >= 21 && id <= 24) id = macroTarget(engineIndex_, id);
-    int bidx = bridgeIndexFor(engineIndex_, id);
-    if (bidx < 0) return;
-    const ParameterDescriptor* d = params_.descriptor(id);
-    if (!d) return;
-    float norm = params_.getNormalized(id);
-    int16_t v = static_cast<int16_t>(d->min + std::lround(norm * (d->max - d->min)));
-    fe_set_param(inst_, bidx, v);
-}
-
-void FeluccaPortEngine::setParameter(ParameterId id, float normalizedValue) {
-    params_.setNormalized(id, normalizedValue);
-    // One canonical value per alias group: writing a macro id also updates
-    // its EDIT target, and writing an EDIT target also updates the macro that
-    // aliases it. CC, panel, preset and renderer paths all land here, so the
-    // reported macro value can never go stale.
-    if (id >= felucca_param::kMacro21 && id <= felucca_param::kMacro24)
-        params_.setNormalized(macroTarget(engineIndex_, id), normalizedValue);
-    else {
-        ParameterId m = macroForTarget(engineIndex_, id);
-        if (m) params_.setNormalized(m, normalizedValue);
+    const Stack& stack = kStacks[pi(stack_)];
+    // A stack that shrinks while its voice sounds fades the slots it loses.
+    for (unsigned u = stack.count; u < kStack; ++u) fe_note_off(inst_, static_cast<int>(slot(i, u)));
+    const std::uint8_t vel = static_cast<std::uint8_t>(velocity * 127.0f + 0.5f);
+    for (unsigned u = 0; u < stack.count; ++u) {
+        const int s = static_cast<int>(slot(i, u));
+        const bool fresh = !fe_slot_active(inst_, s);
+        const int key = std::clamp(note + stack.semis[u], 0, 127);
+        // `fine` also seeds the noise core: every slot its own noise.
+        fe_note_on(inst_, s, static_cast<std::uint8_t>(key), vel, static_cast<std::int32_t>(u));
+        if (fresh && u > 0) fe_shift_phase(inst_, s, kPhaseAt[u]);
     }
-    applyParam(id);
-}
-
-float FeluccaPortEngine::getParameter(ParameterId id) const {
-    return params_.getNormalized(id);
-}
-
-unsigned int FeluccaPortEngine::activeVoiceCount() const {
-    return inst_ ? fe_active_voices(inst_) : 0;
-}
-
-void FeluccaPortEngine::process(float* left, float* right, unsigned int frames) {
-    if (!inst_) return;
-    if (frames > blockBuffer_.size()) frames = static_cast<unsigned int>(blockBuffer_.size());
-    float* buf = blockBuffer_.data();
-    for (unsigned int i = 0; i < frames; ++i) buf[i] = 0.0f;
-
-    const int32_t bend16 = static_cast<int32_t>(pitchBend_ / 8192.0f * 2.0f * 16.0f);
-    // The bridge normalizes each 32-frame chunk by its sounding-voice count
-    // (peaks near 0.9 * 32768); zero the accumulator, render, convert to float.
-    std::fill(intBuf_.begin(), intBuf_.end(), 0);
-    fe_render(inst_, intBuf_.data(), frames, bend16, 0, 0);
-    const float g = masterVolume_ / 32768.0f;
-    for (unsigned int i = 0; i < frames; ++i) {
-        float s = static_cast<float>(intBuf_[i]) * g;
-        buf[i] += std::clamp(s, -0.98f, 0.98f);
+    if (!v.used) {
+        v.waiting = true;
+        v.flt.reset();
+        v.env.reset();
+        v.subPh = 0;
+        v.sub.snap(0.0f);
+        v.pos = 0;
+        for (auto& m : v.mix)
+            for (float& s : m) s = 0.0f;
     }
-    for (unsigned int i = 0; i < frames; ++i) {
-        left[i] += buf[i];
-        right[i] += buf[i];
+    v.fresh = !v.used;
+    v.startTick = tick_;
+    v.count = stack.count;
+    v.vel = velocity;
+    v.used = true;
+    v.tail = 0;
+    v.env.noteOn();
+}
+
+void FeluccaPortEngine::voiceRelease(unsigned i) {
+    for (unsigned u = 0; u < kStack; ++u) fe_note_off(inst_, static_cast<int>(slot(i, u)));
+    v_[i].env.noteOff();
+}
+
+void FeluccaPortEngine::onControl() {
+    // The cores have a clock of their own: a quantum every second tick.
+    grid_ = (++tick_ & 1u) != 0;
+    lfoValue_ = lfo_.tick(p(lfoRate_), tickSeconds(), static_cast<LfoShape>(pi(lfoShape_)));
+    vibValue_ = vib_.tick(5.6f, tickSeconds(), LfoShape::Sine);
+    const float d = p(drive2_);
+    const float push = 1.0f + 9.0f * d * d;
+    drive_.to(push, kInvTick);
+    driveBack_.to(1.0f / (0.7f + 0.3f * push), kInvTick); // louder, but not by the whole gain
+    driveMix_.to(std::min(1.0f, 4.0f * d), kInvTick);
+    if (!grid_) return;
+
+    // Envelope rates cost three exponentials: only when a time has moved.
+    const float times[4] = {p(fltAttack_), p(fltDecay_), p(fltSustain_), 0.001f + 0.0029f * p(amp_[3])};
+    if (!std::equal(times, times + 4, envTimes_)) {
+        std::copy(times, times + 4, envTimes_);
+        for (Voice& v : v_) v.env.setAdsr(times[0], times[1], times[2], times[3]);
+    }
+    for (int k = 0; k < 8; ++k) {
+        float value = target(edit_[k]);
+        // The chip core has no input for its pulse width: move the parameter.
+        if (core_ == FE_ENGINE_LOFI && k == 2) value = clampf(value + 63.0f * p(lfoShapeMod_) * lfoValue_, 0.0f, 127.0f);
+        // Mod wheel: the rotor of the organ speeds up.
+        if (core_ == FE_ENGINE_WHEEL && k == 7 && modWheel() > 0.5f) value = 2.0f;
+        fe_set_param(inst_, FE_P_E0 + k, static_cast<std::int16_t>(std::lround(value)));
+    }
+    for (int k = 0; k < 4; ++k) fe_set_param(inst_, FE_P_ATK + k, static_cast<std::int16_t>(std::lround(target(amp_[k]))));
+    fe_set_param(inst_, FE_P_FTYPE, static_cast<std::int16_t>(pi(ftype_)));
+    fe_begin_quantum(inst_);
+}
+
+// 32 samples of all the core voices of one key.
+void FeluccaPortEngine::renderQuantum(unsigned i) {
+    Voice& v = v_[i];
+    const float dt = 2.0f * tickSeconds();
+    v.waiting = false;
+    v.pos = 0;
+
+    const float glide = p(glide_);
+    if (glide > 0.005f) v.pitch += (v.note - v.pitch) * (1.0f - exp2Fast(-5.0f * dt / (0.02f + 1.5f * glide * glide)));
+    else v.pitch = v.note;
+    const bool organ = core_ == FE_ENGINE_WHEEL;
+    const float lfoDepth = p(lfoPitch_);
+    const float semis = v.pitch + bend() + lfoValue_ * lfoDepth * (lfoDepth < 0.0f ? -lfoDepth : lfoDepth) * 12.0f +
+                        vibValue_ * modWheel() * (organ ? 0.0f : 0.35f);
+    const float env = v.env.value();
+
+    fe_mod_t mod{};
+    if (hasTone_)
+        mod.cutoff_mod = static_cast<std::int32_t>(clampf(p(envTone_) * env + p(lfoTone_) * lfoValue_ * 0.5f + 0.25f * pressure(), -1.0f, 1.0f) * 127.0f * 256.0f);
+    if (hasShape_ && core_ != FE_ENGINE_LOFI)
+        mod.shape_mod = static_cast<std::int32_t>(p(lfoShapeMod_) * lfoValue_ * 127.0f * 256.0f);
+
+    std::int32_t sum[2][kQuantum] = {};
+    const Stack& stack = kStacks[pi(stack_)];
+    bool sounding = false;
+    float peakAmp = 0.0f;
+    const float drift = p(drift_);
+    for (unsigned u = 0; u < kStack; ++u) {
+        const int s = static_cast<int>(slot(i, u));
+        if (!fe_slot_active(inst_, s)) continue;
+        // Slow random walk of the tuning, a new goal about four times a second.
+        if ((v.rng.nextU32() >> 24) < 2u) v.driftGoal[u] = v.rng.next();
+        v.drift[u] += (v.driftGoal[u] - v.drift[u]) * 0.004f;
+        float cents = drift * v.drift[u] * 25.0f;
+        if (v.count > 1) cents += kDetuneAt[u] * 0.5f * p(detune_);
+        const float pitch16 = clampf((semis + static_cast<float>(u < v.count ? stack.semis[u] : 0) + cents * 0.01f) * 16.0f, 0.0f, 2046.0f);
+        mod.pitch16 = static_cast<std::int32_t>(pitch16);
+        // The rest below 1/16 semitone, as a factor: 2^(x/192) - 1 in 1/4096.
+        mod.fine = static_cast<std::int32_t>((pitch16 - static_cast<float>(mod.pitch16)) * 14.8f + 0.5f);
+        std::int32_t amp[2];
+        fe_render_slot(inst_, s, sum[u & 1u], &mod, amp);
+        sounding = true;
+        peakAmp = std::max(peakAmp, static_cast<float>(amp[1]) * (1.0f / 32768.0f));
+    }
+    if (!sounding) {
+        // Leave the filter a moment to ring out.
+        if (pi(filter_) == 0 || ++v.tail > 24u) { v.used = false; return; }
+    }
+
+    // Slots left and right; one mono channel when that is all there is.
+    float gain = kCores[core_].gain * (0.40f / 32768.0f) * (v.count == 4 ? 0.5f : (v.count == 2 ? 0.7071f : 1.0f));
+    const float spread = p(spread_);
+    v.stereo = v.count > 1 && spread > 0.01f;
+    if (v.stereo) gain *= 1.0f + 0.41f * spread; // each side loses the other's slots
+    const float far = 1.0f - 0.95f * spread;
+    for (unsigned k = 0; k < kQuantum; ++k) {
+        const float a = static_cast<float>(sum[0][k]) * gain;
+        if (v.count == 1 && sum[1][k] == 0) { v.mix[0][k] = a; continue; }
+        const float b = static_cast<float>(sum[1][k]) * gain;
+        if (v.stereo) {
+            v.mix[0][k] = a + b * far;
+            v.mix[1][k] = b + a * far;
+        } else {
+            v.mix[0][k] = a + b;
+        }
+    }
+    v.subInc = hzToInc(noteToHz(semis - 12.0f), invSampleRate());
+    v.sub.to(p(sub_) * 0.35f * peakAmp, 1.0f / static_cast<float>(kQuantum));
+}
+
+void FeluccaPortEngine::voiceControl(unsigned i) {
+    Voice& v = v_[i];
+    // No quantum when this is the extra call for a note that starts inside a
+    // tick: the cores wait for the next step of their own clock.
+    const bool step = tick_ != v.startTick;
+    if (step) v.env.next();
+    if (step && grid_) renderQuantum(i);
+    if (!v.used || v.waiting) return;
+
+    const float tremolo = 1.0f - p(lfoAmp_) * 0.5f * (1.0f - lfoValue_);
+    // Without a stack SPREAD places the keys side by side.
+    const float place = v.count > 1 ? 0.0f : p(spread_) * 0.8f * (static_cast<float>((i * 3u) % kVoices) * (2.0f / 7.0f) - 1.0f);
+    const float level = p(volume_) * tremolo * (1.0f + 0.25f * pressure()) * (1.0f + 0.3f * (place < 0.0f ? -place : place));
+    const float to[2] = {level * (place > 0.0f ? 1.0f - place : 1.0f), level * (place < 0.0f ? 1.0f + place : 1.0f)};
+    for (unsigned c = 0; c < 2; ++c) {
+        if (v.fresh) v.gain[c].snap(to[c]);
+        else v.gain[c].to(to[c], kInvTick);
+    }
+    v.fresh = false;
+
+    if (pi(filter_) > 0) {
+        const float oct = v.env.value() * p(fltEnv_) + p(keyTrack_) * (v.pitch - 60.0f) * (1.0f / 12.0f) +
+                          p(velFilter_) * (v.vel - 0.75f) * 4.0f + p(lfoFilter_) * lfoValue_ * 3.0f + 1.5f * modWheel() + pressure();
+        const float hz = p(cutoff_) * exp2Fast(oct);
+        v.flt.set(hz, p(reso_), invSampleRate(), kInvTick);
+    }
+}
+
+void FeluccaPortEngine::voiceRender(unsigned i, float* outL, float* outR, unsigned n) {
+    Voice& v = v_[i];
+    if (v.waiting) return;
+    float l[kTick], r[kTick];
+    const float* a = &v.mix[0][v.pos];
+    const float* b = &v.mix[1][v.pos];
+    v.pos += n;
+    const bool stereo = v.stereo, plain = v.sub.value <= 1.0e-6f && v.sub.inc <= 0.0f && pi(filter_) == 0;
+    if (plain && !stereo) { // the bare core
+        v.sub.snap(0.0f);
+        for (unsigned k = 0; k < n; ++k) {
+            outL[k] += a[k] * v.gain[0].next();
+            outR[k] += a[k] * v.gain[1].next();
+        }
+        return;
+    }
+    for (unsigned k = 0; k < n; ++k) l[k] = a[k];
+    if (stereo)
+        for (unsigned k = 0; k < n; ++k) r[k] = b[k];
+    if (v.sub.value > 1.0e-6f || v.sub.inc > 0.0f) {
+        for (unsigned k = 0; k < n; ++k) {
+            const float s = sinPhase(v.subPh) * v.sub.next();
+            v.subPh += v.subInc;
+            l[k] += s;
+            if (stereo) r[k] += s;
+        }
+    } else {
+        v.sub.snap(0.0f);
+    }
+    const int type = pi(filter_);
+    if (type > 0) v.flt.process(l, stereo ? r : nullptr, n, static_cast<LadderMode>(type - 1));
+    const float* right = stereo ? r : l;
+    for (unsigned k = 0; k < n; ++k) {
+        outL[k] += l[k] * v.gain[0].next();
+        outR[k] += right[k] * v.gain[1].next();
+    }
+}
+
+void FeluccaPortEngine::onBus(float* l, float* r, unsigned n) {
+    if (driveMix_.value < 1.0e-4f && driveMix_.inc <= 0.0f) return;
+    for (unsigned k = 0; k < n; ++k) {
+        const float g = drive_.next(), m = driveMix_.next(), back = driveBack_.next();
+        l[k] += (tanhFast(l[k] * g) * back - l[k]) * m;
+        r[k] += (tanhFast(r[k] * g) * back - r[k]) * m;
     }
 }
 

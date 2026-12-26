@@ -25,6 +25,7 @@
 // --panel runs the local OLED panel (GPIO4/14/17 encoder+key, I2C-1 SSD1306
 // 0x3C) on its own worker thread, off the audio path. Skipped silently on
 // hosts without GPIO/I2C.
+#include "app/panel_channel.h"
 #include "app/telemetry_bridge.h"
 #include "audio/alsa_backend.h"
 #include "audio/offline_backend.h"
@@ -39,11 +40,11 @@
 #include "ui/panel_model.h"
 #include "ui/panel_worker.h"
 #include "ui/ssd1306.h"
+#include "ui/user_presets.h"
 #include "usb/reconnect.h"
 #include "usb/tracker_discovery.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -218,14 +219,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Command path shared by MIDI and the panel: a bounded event queue plus a
-    // lock-free single-slot preset channel. Both are declared before the panel
-    // worker and the audio worker start, so neither path allocates or writes
-    // the live engine off the audio thread.
+    // Ways into the audio thread: a bounded event queue for MIDI, and the
+    // panel channel for parameter edits and presets (already parsed and
+    // resolved on the panel thread; full resolution, any parameter id). Both
+    // are declared before the panel worker and the audio worker start, so
+    // neither path allocates or writes the live engine off the audio thread.
     MidiEventQueue queue(1024);
-    std::array<std::string, 2> presetSlots;
-    std::atomic<unsigned int> presetHead{0};
-    std::atomic<unsigned int> presetErrors{0};
+    PanelChannel channel;
+    channel.serviceStopped(*engine); // no audio yet: the panel starts with the real values
     // Engine switches chosen on the panel: requested from the panel thread,
     // prepared on the control thread, switched to by the audio thread.
     EngineSwitcher engineSwitcher(EngineRegistry::instance());
@@ -234,23 +235,10 @@ int main(int argc, char** argv) {
     // Local panel (optional, own worker thread; skipped when no GPIO/I2C).
     ui::PanelModel panel(EngineRegistry::instance(), "presets");
     panel.adoptExternalEngine(engine.get()); // panel edits hit the live engine
-    // Panel writes go through the same command path as MIDI: macro edits as
-    // CC 21..24 into the queue, preset loads through the lock-free slot that
-    // the audio block hook drains. The panel thread never calls the engine.
-    panel.setCommandSink([&](const ui::PanelCommand& cmd) {
-        if (cmd.type == ui::PanelCommand::Type::SetParam) {
-            queue.push(MidiEvent{MidiEventType::ControlChange, 0,
-                                 static_cast<std::uint8_t>(cmd.param),
-                                 static_cast<std::uint8_t>(std::lround(std::clamp(cmd.value, 0.0f, 1.0f) * 127.0f)),
-                                 0, 0, {}});
-        } else if (cmd.type == ui::PanelCommand::Type::SelectEngine) {
-            engineSwitcher.request(cmd.engineId); // never creates an engine on the panel thread
-        } else {
-            unsigned int h = presetHead.load(std::memory_order_acquire);
-            presetSlots[1 - h] = cmd.presetText; // write the unpublished slot
-            presetHead.store(1 - h, std::memory_order_release);
-        }
-    });
+    // The panel thread never calls the live engine: edits and presets go out
+    // through the channel, engine choices to the control thread.
+    channel.attach(panel, [&](const std::string& id) { engineSwitcher.request(id); });
+    panel.setUserPresetRoot(ui::defaultUserPresetRoot()); // SAVE screen
     ui::GpioPanelInput gpioInput; // CLK=GPIO4, DT=GPIO14, KEY=GPIO17
     ui::Ssd1306Display oled;
     std::unique_ptr<ui::PanelWorker> panelWorker;
@@ -264,6 +252,8 @@ int main(int argc, char** argv) {
             if (st.blockFrames != 0) requestedBlock.store(st.blockFrames, std::memory_order_relaxed);
         });
         panelWorker->setSettingsPath(settingsPath);
+        panelWorker->setLiveSource(&channel);
+        panel.startSplash("version " ZERO_OS_VERSION, 1300);
         panelWorker->start();
         std::printf("[zero-os] local panel running (OLED 0x3C on i2c-1, encoder GPIO4/14/17, settings %s)\n",
                     settingsPath.empty() ? "not persisted" : settingsPath.c_str());
@@ -274,6 +264,7 @@ int main(int argc, char** argv) {
 #ifdef ZERO_HAS_ALSA
     AlsaMidiBackend midi;
     AlsaAudioBackend audio;
+    channel.setScopeTap(&audio.scope()); // the panel is stopped before `audio` goes away
     // Live DSP load / voices / xruns for the OLED, read by the panel thread (never the audio
     // thread). Set before any session starts; the panel is stopped before `audio` goes away.
     if (panelWorker) {
@@ -319,12 +310,15 @@ int main(int argc, char** argv) {
     // No audio thread runs (between sessions, waiting for the host): the
     // control thread switches the engine itself. The next session's
     // openDevice() initializes it for the negotiated format.
+    // It also applies the panel's edits and publishes the values it shows.
     auto switchWhileStopped = [&] {
+        channel.serviceStopped(*engine);
         preparePanelEngine();
         if (engineSwitcher.take()) {
             installLive(engineSwitcher.collect());
             std::printf("[zero-os] panel engine switch applied (no audio running): engine %s\n",
                         engine->info().id.c_str());
+            channel.serviceStopped(*engine);
         }
         reapEngines();
     };
@@ -382,7 +376,7 @@ int main(int argc, char** argv) {
         ParameterId volId = findVolumeParamId(*active);
         std::vector<MidiEvent> blockEvents;
         blockEvents.reserve(64);
-        unsigned int lastPresetHead = presetHead.load(std::memory_order_acquire);
+        const unsigned int blockLength = audio.periodFrames();
         // TRACK3R LINK session: SysEx is handled on the control (poll) thread;
         // staged restores are applied here at the render boundary and acked
         // after the swap; snapshot reads are answered from values the audio
@@ -397,13 +391,10 @@ int main(int argc, char** argv) {
                 queue.clearOverflow();
                 active->handleEvent(MidiEvent{MidiEventType::ControlChange, 0, 120, 0, 0, 0, {}});
             }
-            // Preset command from the panel (validated loader, audio thread).
-            unsigned int h = presetHead.load(std::memory_order_acquire);
-            if (h != lastPresetHead) {
-                std::string err;
-                if (!loadPresetIntoEngine(presetSlots[h], *active, err)) ++presetErrors;
-                lastPresetHead = h;
-            }
+            // Parameter edits and presets from the panel, in the order they were
+            // made; then a few of the engine's values go back to it.
+            channel.serviceBlock(*active, blockLength);
+            if (channel.consumeCounterReset()) audio.requestCounterReset();
             // Engine chosen on the panel: prepared on the control thread,
             // switched to here; the control thread takes it over and frees
             // the old one. take() waits while its previous switch is uncollected.
@@ -490,6 +481,7 @@ int main(int argc, char** argv) {
                 if (midiChannel >= 0 && ev.channel != midiChannel && ev.type != MidiEventType::Clock)
                     continue;
                 queue.push(ev); // bounded: drops + latches overflow, never blocks
+                if (ev.type != MidiEventType::Clock) channel.noteMidi(); // the panel's MIDI lamp
             }
             events.clear();
             std::vector<std::vector<std::uint8_t>> pending;
@@ -513,9 +505,9 @@ int main(int argc, char** argv) {
                     "worst_block_ms=%.2f budget_ms=%.2f\n",
                     st.framesRendered, st.xruns, st.clipCount, st.peakLevel,
                     st.maxBlockSeconds * 1000.0, audio.periodFrames() * 1000.0 / sampleRate);
-        if (presetErrors.load() > 0)
-            std::fprintf(stderr, "[zero-os] panel preset commands rejected: %u\n",
-                         presetErrors.load());
+        if (channel.staleCommands() > 0)
+            std::printf("[zero-os] panel edits dropped because the engine had changed: %u\n",
+                        channel.staleCommands());
         audio.close();
         midi.close();
         return !g_stopFlag; // true = device error (recoverable), false = clean stop

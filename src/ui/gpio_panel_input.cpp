@@ -2,9 +2,11 @@
 
 #if defined(__linux__)
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <chrono>
+#include <ctime>
 #include <linux/gpio.h>
 // The line request and the value read MUST use the same ABI generation: a
 // handle obtained with the v2 request only answers v2 reads (a v1 read on it
@@ -91,8 +93,12 @@ bool GpioPanelInput::requestLines() {
     req.offsets[0] = clkGpio_;
     req.offsets[1] = dtGpio_;
     req.offsets[2] = keyGpio_;
-    req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
-    if (ioctl(chipFd_, GPIO_V2_GET_LINE_IOCTL, &req) < 0) {
+    const std::uint64_t input = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+    req.config.flags = input | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING;
+    req.event_buffer_size = 256; // a fast spin with bouncing contacts while the thread waits for the CPU
+    edges_ = ioctl(chipFd_, GPIO_V2_GET_LINE_IOCTL, &req) >= 0;
+    if (!edges_) req.config.flags = input; // no interrupts on these lines: poll all the time
+    if (!edges_ && ioctl(chipFd_, GPIO_V2_GET_LINE_IOCTL, &req) < 0) {
         std::fprintf(stderr, "[zero-os] panel: GPIO line request failed: %s\n", std::strerror(errno));
         return false;
     }
@@ -135,13 +141,83 @@ bool GpioPanelInput::readLines(bool& clk, bool& dt, bool& key) {
     return true;
 }
 
+namespace {
+std::uint32_t monotonicMs() { // the clock of the edge events
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<std::uint32_t>(static_cast<std::uint64_t>(t.tv_sec) * 1000u + static_cast<std::uint64_t>(t.tv_nsec) / 1000000u);
+}
+} // namespace
+
+// New levels of the encoder lines.
+void GpioPanelInput::turn(bool clk, bool dt) {
+    if (clk == prevClk_ && dt == prevDt_) return;
+    prevClk_ = clk;
+    prevDt_ = dt;
+    // Clockwise (CLK leads) decodes as +1 = Next; the panel setting
+    // "reverse encoder" flips it for differently wired knobs.
+    const int step = quad_.feed(clk, dt);
+    if (step > 0) push(PanelAction::Next);
+    else if (step < 0) push(PanelAction::Prev);
+}
+
+// The level of the key line at a moment; also called while nothing changes,
+// because bounces and holds are a matter of time.
+void GpioPanelInput::key(bool level, std::uint32_t ms) {
+    const auto feed = [&](bool l) {
+        const KeyEvent ke = key_.feed(!l, ms); // pressed = low
+        if (ke == KeyEvent::ShortPress) push(PanelAction::Select);
+        else if (ke == KeyEvent::LongPress) push(PanelAction::Back);
+    };
+    if (level != prevKey_) {
+        feed(prevKey_); // it was like this until now: a late reader still sees a real press
+        prevKey_ = level;
+        keyQuiet_ = 0;
+    } else if (keyQuiet_ < kKeyQuiet) {
+        ++keyQuiet_;
+    }
+    feed(level);
+}
+
+// Waits for edges and follows them in the order they happened. The kernel
+// notes every edge when it comes, so none is missed while the audio thread has
+// the CPU, and a knob at rest costs nothing. (Sampling the lines every
+// millisecond took 7 % of a Pi Zero and could skip levels under load.)
+bool GpioPanelInput::followEdges() {
+#if ZERO_GPIO_V2
+    pollfd p{lineFd_, POLLIN, 0};
+    const bool timing = !prevKey_ || keyQuiet_ < kKeyQuiet;
+    const int ready = ::poll(&p, 1, timing ? kTimingMs : kRestMs);
+    if (ready < 0) return errno == EINTR;
+    if (ready == 0) { // quiet: the real levels, in case an edge got lost
+        bool clk = prevClk_, dt = prevDt_, k = prevKey_;
+        if (!readLines(clk, dt, k)) return false;
+        turn(clk, dt);
+        if (!timing && clk && dt) quad_.sync(clk, dt); // resting in a detent: forget half steps
+        key(k, monotonicMs());
+        return true;
+    }
+    gpio_v2_line_event events[16];
+    const ssize_t got = ::read(lineFd_, events, sizeof(events));
+    if (got < static_cast<ssize_t>(sizeof(events[0]))) return false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(got) / sizeof(events[0]); ++i) {
+        const bool level = events[i].id == GPIO_V2_LINE_EVENT_RISING_EDGE;
+        if (events[i].offset == clkGpio_) turn(level, prevDt_);
+        else if (events[i].offset == dtGpio_) turn(prevClk_, level);
+        else if (events[i].offset == keyGpio_) key(level, static_cast<std::uint32_t>(events[i].timestamp_ns / 1000000u));
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
 void GpioPanelInput::run() {
-    // Poll values every 1 ms (simple, kernel-version independent).
     // Lines idle high (pull-ups); the EC11 switch shorts KEY to ground, so a
     // press is a LOW level.
     {
-        bool clk = true, dt = true, key = true;
-        if (readLines(clk, dt, key)) {
+        bool clk = true, dt = true, k = true;
+        if (readLines(clk, dt, k)) {
             quad_.sync(clk, dt); // start from the detent the knob actually rests in
             prevClk_ = clk;
             prevDt_ = dt;
@@ -149,25 +225,16 @@ void GpioPanelInput::run() {
     }
     bool reportedReadError = false;
     while (running_) {
-        bool clk = true, dt = true, key = true;
-        if (readLines(clk, dt, key)) {
-            if (clk != prevClk_ || dt != prevDt_) {
-                // Clockwise (CLK leads) decodes as +1 = Next; the panel setting
-                // "reverse encoder" flips it for differently wired knobs.
-                int step = quad_.feed(clk, dt);
-                if (step > 0) push(PanelAction::Next);
-                else if (step < 0) push(PanelAction::Prev);
-            }
-            prevClk_ = clk;
-            prevDt_ = dt;
-            std::uint32_t nowMs = static_cast<std::uint32_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch())
-                    .count());
-            KeyEvent ke = key_.feed(!key, nowMs); // pressed = low
-            if (ke == KeyEvent::ShortPress) push(PanelAction::Select);
-            else if (ke == KeyEvent::LongPress) push(PanelAction::Back);
-            prevKey_ = key;
+        if (edges_) {
+            edges_ = followEdges();
+            if (edges_) continue;
+            std::fprintf(stderr, "[zero-os] panel: no GPIO edge events (%s), sampling instead\n", std::strerror(errno));
+        }
+        // Without edge events: sample the levels every millisecond.
+        bool clk = true, dt = true, k = true;
+        if (readLines(clk, dt, k)) {
+            turn(clk, dt);
+            key(k, monotonicMs());
         } else if (!reportedReadError) { // a persistent failure must not be silent
             reportedReadError = true;
             std::fprintf(stderr, "[zero-os] panel: GPIO read failed: %s\n", std::strerror(errno));

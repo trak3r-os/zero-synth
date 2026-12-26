@@ -50,24 +50,6 @@ set_target_properties(fm6_bridge PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON
 target_include_directories(fm6_bridge PUBLIC src)
 target_compile_options(fm6_bridge PRIVATE -Wno-unused-function -Wno-unused-parameter)
 
-# Vendored physical-modeling DSP (MIT, third_party/phys-dsp) through our
-# original bridge. One translation unit: it includes the upstream source.
-add_library(phys_bridge STATIC src/engines/physical/phys_bridge.c)
-set_target_properties(phys_bridge PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
-target_include_directories(phys_bridge PUBLIC src)
-target_compile_options(phys_bridge PRIVATE -Wno-unused-function -Wno-unused-parameter)
-
-# Vendored DaisySP drums subset (MIT, third_party/daisysp).
-add_library(daisysp_drums STATIC
-  third_party/daisysp/Drums/analogbassdrum.cpp
-  third_party/daisysp/Drums/analogsnaredrum.cpp
-  third_party/daisysp/Drums/hihat.cpp
-  third_party/daisysp/Filters/svf.cpp
-  third_party/daisysp/Synthesis/oscillator.cpp
-)
-target_include_directories(daisysp_drums PUBLIC third_party/daisysp third_party/daisysp/Utility)
-target_compile_options(daisysp_drums PRIVATE -Wno-unused-parameter -Wno-sign-compare)
-
 # Vendored Plaits DSP subset (MIT, third_party/plaits): the three model
 # engines we drive (string, modal, particle) plus their physical-modelling /
 # noise / fx dependencies and the two extracted LUTs.
@@ -92,6 +74,7 @@ target_compile_options(plaits_dsp PRIVATE -Wno-unused-parameter -Wno-sign-compar
 add_library(zero_core STATIC
   src/core/parameter.cpp
   src/core/engine_registry.cpp
+  src/core/patch_randomizer.cpp
   src/core/engine_switcher.cpp
   src/core/voice_manager.cpp
   src/core/app_config.cpp
@@ -105,6 +88,15 @@ add_library(zero_core STATIC
   src/dsp/oscillator.cpp
   src/dsp/envelope.cpp
   src/dsp/filter.cpp
+  src/dsp/table_synth.cpp
+  src/engines/va_engine_base.cpp
+  src/engines/fx_rack_engine.cpp
+  src/engines/viper_engine.cpp
+  src/engines/hypersaw_engine.cpp
+  src/engines/motor_engine.cpp
+  src/engines/rotor_engine.cpp
+  src/engines/brown_engine.cpp
+  src/engines/tract_engine.cpp
   src/engines/sine_engine.cpp
   src/engines/westcoast_engine.cpp
   src/engines/fm_engine.cpp
@@ -113,14 +105,39 @@ add_library(zero_core STATIC
   src/engines/chorus_poly_engine.cpp
   src/engines/ladder_mono_engine.cpp
   src/engines/layered_pcm_engine.cpp
+  src/engines/oracle_engine.cpp
   src/engines/padsynth_engine.cpp
   src/engines/felucca/felucca_port_engine.cpp
   src/engines/fm6_engine.cpp
   src/engines/physical_engine.cpp
   src/engines/plaits_engine.cpp
   src/engines/drum_engine.cpp
+  src/engines/beatbox_engine.cpp
+  src/engines/soline_engine.cpp
+  src/engines/jove_engine.cpp
+  src/engines/acid_engine.cpp
+  src/engines/mutant_models.cpp
+  src/engines/mutant_engine.cpp
+  src/engines/wavescan_tables.cpp
+  src/engines/wavescan_engine.cpp
+  src/engines/critter_engine.cpp
+  src/engines/elements_engine.cpp
+  src/engines/dubsiren_engine.cpp
+  src/engines/gizmo_engine.cpp
   src/ui/panel_model.cpp
   src/ui/panel_view.cpp
+  src/ui/engine_emblems.cpp
+  src/ui/fm_graph.cpp
+  src/ui/gfx.cpp
+  src/ui/gfx_font.cpp
+  src/ui/panel_scenes.cpp
+  src/ui/param_graphs.cpp
+  src/ui/param_pages.cpp
+  src/ui/preset_list.cpp
+  src/ui/sound_roller.cpp
+  src/ui/scope_view.cpp
+  src/ui/engine_catalog.cpp
+  src/ui/user_presets.cpp
   src/ui/panel_settings.cpp
   src/ui/panel_input.cpp
   src/ui/gpio_panel_input.cpp
@@ -129,7 +146,8 @@ add_library(zero_core STATIC
   src/app/daemon_main.cpp
 )
 target_include_directories(zero_core PUBLIC src)
-target_link_libraries(zero_core PUBLIC felucca_bridge fm6_bridge phys_bridge plaits_dsp daisysp_drums)
+target_compile_definitions(zero_core PUBLIC ZERO_OS_VERSION="${PROJECT_VERSION}")
+target_link_libraries(zero_core PUBLIC felucca_bridge fm6_bridge plaits_dsp)
 if(ZERO_HAS_ALSA)
   target_sources(zero_core PRIVATE
     src/audio/alsa_backend.cpp

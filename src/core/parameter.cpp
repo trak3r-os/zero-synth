@@ -20,6 +20,8 @@ float mapNormalizedToReal(const ParameterDescriptor& d, float normalized) {
         // Real value is the selected index (min + index).
         return d.min + std::round(n * enumeratedSteps(d));
     }
+    if (d.curve == ParameterCurve::Exponential && d.min > 0.0f && d.max > d.min)
+        return d.min * std::pow(d.max / d.min, n);
     return d.min + n * (d.max - d.min);
 }
 
@@ -31,41 +33,32 @@ float mapRealToNormalized(const ParameterDescriptor& d, float real) {
         return std::clamp((real - d.min) / steps, 0.0f, 1.0f);
     }
     if (d.max <= d.min) return 0.0f;
+    if (d.curve == ParameterCurve::Exponential && d.min > 0.0f)
+        return real <= d.min ? 0.0f : std::clamp(std::log(real / d.min) / std::log(d.max / d.min), 0.0f, 1.0f);
     return std::clamp((real - d.min) / (d.max - d.min), 0.0f, 1.0f);
 }
 
 void ParameterSet::define(const ParameterDescriptor& desc) {
     if (has(desc.id)) return;
     descriptors_.push_back(desc);
+    ids_.push_back(desc.id);
     values_.push_back(mapRealToNormalized(desc, desc.defaultValue));
 }
 
-bool ParameterSet::has(ParameterId id) const {
-    for (const auto& d : descriptors_)
-        if (d.id == id) return true;
-    return false;
-}
-
 const ParameterDescriptor* ParameterSet::descriptor(ParameterId id) const {
-    for (const auto& d : descriptors_)
-        if (d.id == id) return &d;
-    return nullptr;
+    const int i = indexOf(id);
+    return i < 0 ? nullptr : &descriptors_[static_cast<std::size_t>(i)];
 }
 
 void ParameterSet::setNormalized(ParameterId id, float value) {
     if (std::isnan(value)) return; // ignored: keep the previous valid value
-    for (std::size_t i = 0; i < descriptors_.size(); ++i) {
-        if (descriptors_[i].id == id) {
-            values_[i] = std::clamp(value, 0.0f, 1.0f);
-            return;
-        }
-    }
+    const int i = indexOf(id);
+    if (i >= 0) values_[static_cast<std::size_t>(i)] = std::clamp(value, 0.0f, 1.0f);
 }
 
 float ParameterSet::getNormalized(ParameterId id) const {
-    for (std::size_t i = 0; i < descriptors_.size(); ++i)
-        if (descriptors_[i].id == id) return values_[i];
-    return 0.0f;
+    const int i = indexOf(id);
+    return i < 0 ? 0.0f : values_[static_cast<std::size_t>(i)];
 }
 
 void ParameterSet::setReal(ParameterId id, float value) {

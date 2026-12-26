@@ -140,6 +140,7 @@ bool AlsaAudioBackend::openDevice(SynthEngine* engine, const std::string& device
     stats_ = AudioBackendStats{};
     meter_.configure(sampleRate_, bufferFrames_);
     telemetry_.reset();
+    scope_.configure(acceptedRate);
     return true;
 }
 
@@ -176,6 +177,12 @@ void AlsaAudioBackend::run() {
     while (running_) {
         // Block boundary: the audio worker owns the engine here.
         if (blockHook_) blockHook_();
+        if (resetRequested_.load(std::memory_order_relaxed) &&
+            resetRequested_.exchange(false, std::memory_order_acquire)) {
+            stats_.xruns = 0;
+            stats_.clipCount = 0;
+            meter_.clearCounters();
+        }
 
         std::fill(left_.begin(), left_.end(), 0.0f);
         std::fill(right_.begin(), right_.end(), 0.0f);
@@ -200,6 +207,8 @@ void AlsaAudioBackend::run() {
             pcmBuf_[2 * i] = static_cast<short>(l * 32767.0f);
             pcmBuf_[2 * i + 1] = static_cast<short>(r * 32767.0f);
         }
+
+        scope_.push(pcmBuf_.data(), bufferFrames_, blockPeak); // panel scope and output meter
 
         // Rolling load + panel telemetry: a few atomic stores every ~250 ms, no allocation.
         if (meter_.addBlock(secs, blockPeak)) {

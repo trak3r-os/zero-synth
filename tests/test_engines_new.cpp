@@ -114,7 +114,11 @@ ZERO_TEST(WestCoast, ProducesAndReleases) {
     auto r = renderNote(e, 60, 0.9f);
     ZERO_CHECK(r.energy > 1e-3);
     finiteCheck(r.l);
-    renderSilenceCheck(e, 62);
+    // Fresh instance: the engine is polyphonic now, so the held note above
+    // would still ring while the release of this one is checked.
+    WestCoastEngine e2;
+    ZERO_CHECK(e2.initialize(44100.0, 256));
+    renderSilenceCheck(e2, 62);
 }
 
 ZERO_TEST(WestCoast, VelocityChangesTimbre) {
@@ -801,9 +805,9 @@ ZERO_TEST(Gfunk, GfunkBankPresetsRenderAndRelease) {
         {"gfunk", "gfunk/glide_whistle.json", 72},
         {"gfunk", "gfunk/cruise_bass.json", 36},
         {"gfunk", "gfunk/rubber_bass.json", 40},
-        {"fm", "gfunk/electric_keys.json", 60},
-        {"fm", "gfunk/soft_chord_stab.json", 57},
-        {"digital", "gfunk/vowel_hook.json", 55},
+        {"fm", "fm/electric_keys.json", 60},
+        {"fm", "fm/soft_chord_stab.json", 57},
+        {"digital", "digital/vowel_hook.json", 55},
     };
     for (const auto& b : bank) {
         auto r = renderFactoryPreset(b.engine, b.file, b.note, 0.9f);

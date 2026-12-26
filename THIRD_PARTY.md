@@ -88,19 +88,12 @@
   upstream file. NOT vendored: the parent firmware's `eng_phys.c` glue is
   GPL-3.0-only. The file is self-contained (own sin/exp2/tan polynomials, no
   external tables, no includes; all functions static).
-- **Host adapter** (original, MIT): `src/engines/physical/phys_bridge.c`
-  includes the vendored source in one C99 translation unit and drives the
-  three models (MODAL bar/tine, MEMB membrane, STRING) through a narrow
-  `phys_*` API with per-voice instance-local state and 32-sample blocks;
-  `src/engines/physical_engine.{h,cpp}` is the C++17 `SynthEngine`
-  (`physical`, 6 voices, 44.1 kHz only, parameter ids base 0x20000, voices
-  reaped below -84 dBFS).
-- **Verification**: host tests `tests/test_physical.cpp` (suite `Physical`,
-  10 cases): all three models sound, pitch octave ratio, strike-to-silence
-  with voice reaping, velocity-to-timbre, decay extremes, retrigger, panic,
-  two-instance isolation, block-size independence, bounded chord, macro
-  aliases, factory presets. Full suite 187/187 in Release and strict
-  ASan/UBSan.
+- **Host adapter**: `src/engines/physical/phys_bridge.{c,h}` (original, MIT),
+  used by engine `physical` up to version 0.1.0. Neither file is part of the
+  build any more: the engine keeps the parameter laws of this port, but its
+  DSP is now original float code (`src/dsp/modal_bank.h`,
+  `src/dsp/string_loop.h`).
+- **Verification**: suite `Physical` covers the current engine.
 
 ### Plaits DSP subset (string / modal / particle models) — MIT
 
@@ -140,10 +133,11 @@
   (`__arm__`) also matched the Pi Zero's ARMv6, which has no such instruction.
   `Utility/custom_dsp.h` is our empty replacement for the upstream user hook
   that `dsp.h` includes at its end.
-- **Host adapter** (original, MIT): `src/engines/drum_engine.{h,cpp}` —
-  engine `drum`, note-mapped kit (<38 kick, 38..41 snare, >=42 hat), 6 voices,
-  8..96 kHz, parameter ids base 0x40000, voices reaped below -54 dBFS.
-- **Verification**: suite `Drum` (7 cases) in `tests/test_drum.cpp`.
+- **Host adapter**: none any more. Engine `drum` used these files up to
+  version 0.1.0; since 1.0.0 it runs the project's own percussion voice
+  (`src/dsp/drum_voice.h`, original, MIT). The vendored files are no
+  longer part of the build.
+- **Verification**: none; suite `Drum` now covers the original voice.
 
 ### Auditioned, not ported
 

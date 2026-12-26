@@ -1,13 +1,16 @@
 #include "core/engine_registry.h"
 
+#include "engines/fx_rack_engine.h"
 #include "engines/sine_engine.h"
 #include "engines/westcoast_engine.h"
 #include "engines/fm_engine.h"
 #include "engines/digital_engine.h"
 #include "engines/gfunk_engine.h"
+#include "engines/beatbox_engine.h"
 #include "engines/chorus_poly_engine.h"
 #include "engines/ladder_mono_engine.h"
 #include "engines/layered_pcm_engine.h"
+#include "engines/oracle_engine.h"
 #include "engines/padsynth_engine.h"
 #include "engines/felucca/felucca_port_engine.h"
 #include "engines/felucca/felucca_bridge.h"
@@ -15,8 +18,31 @@
 #include "engines/physical_engine.h"
 #include "engines/plaits_engine.h"
 #include "engines/drum_engine.h"
+#include "engines/soline_engine.h"
+#include "engines/viper_engine.h"
+#include "engines/critter_engine.h"
+#include "engines/elements_engine.h"
+#include "engines/hypersaw_engine.h"
+#include "engines/acid_engine.h"
+#include "engines/jove_engine.h"
+#include "engines/mutant_engine.h"
+#include "engines/wavescan_engine.h"
+#include "engines/motor_engine.h"
+#include "engines/rotor_engine.h"
+#include "engines/dubsiren_engine.h"
+#include "engines/gizmo_engine.h"
+#include "engines/brown_engine.h"
+#include "engines/tract_engine.h"
 
 namespace zero {
+
+namespace {
+// Every built-in engine ships inside the shared effects rack (ids 101..109).
+template <typename Engine, typename... Args>
+std::unique_ptr<SynthEngine> withFx(Args&&... args) {
+    return std::make_unique<FxRackEngine>(std::make_unique<Engine>(std::forward<Args>(args)...));
+}
+} // namespace
 
 EngineRegistry& EngineRegistry::instance() {
     static EngineRegistry reg;
@@ -49,38 +75,55 @@ std::unique_ptr<SynthEngine> EngineRegistry::create(const std::string& id) const
 }
 
 void EngineRegistry::registerBuiltinEngines() {
-    registerEngine("sine", [] { return std::make_unique<SineEngine>(); });
-    registerEngine("westcoast", [] { return std::make_unique<WestCoastEngine>(); });
-    registerEngine("fm", [] { return std::make_unique<FmEngine>(); });
-    registerEngine("digital", [] { return std::make_unique<DigitalEngine>(); });
-    registerEngine("gfunk", [] { return std::make_unique<GfunkEngine>(); });
-    registerEngine("chorus_poly", [] { return std::make_unique<ChorusPolyEngine>(); });
-    registerEngine("ladder_mono", [] { return std::make_unique<LadderMonoEngine>(); });
-    registerEngine("layered_pcm", [] { return std::make_unique<LayeredPcmEngine>(); });
-    registerEngine("padsynth", [] { return std::make_unique<PadsynthEngine>(); });
+    registerEngine("sine", [] { return withFx<SineEngine>(); });
+    registerEngine("westcoast", [] { return withFx<WestCoastEngine>(); });
+    registerEngine("fm", [] { return withFx<FmEngine>(); });
+    registerEngine("digital", [] { return withFx<DigitalEngine>(); });
+    registerEngine("gfunk", [] { return withFx<GfunkEngine>(); });
+    registerEngine("chorus_poly", [] { return withFx<ChorusPolyEngine>(); });
+    registerEngine("ladder_mono", [] { return withFx<LadderMonoEngine>(); });
+    registerEngine("oracle", [] { return withFx<OracleEngine>(); });
+    registerEngine("layered_pcm", [] { return withFx<LayeredPcmEngine>(); });
+    registerEngine("padsynth", [] { return withFx<PadsynthEngine>(); });
     // Felucca-Engines (MIT) ports: the six cores behind one adapter.
     registerEngine("analog", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_ANALOG, "analog", "ANALOG (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_ANALOG, "analog", "ANALOG (FM-1)");
     });
     registerEngine("phase", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_PHASE, "phase", "PHASE (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_PHASE, "phase", "PHASE (FM-1)");
     });
     registerEngine("lofi", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_LOFI, "lofi", "LOFI (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_LOFI, "lofi", "LOFI (FM-1)");
     });
     registerEngine("trio", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_TRIO, "trio", "TRIO (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_TRIO, "trio", "TRIO (FM-1)");
     });
     registerEngine("noise", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_NOISE, "noise", "NOISE (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_NOISE, "noise", "NOISE (FM-1)");
     });
     registerEngine("wheel", [] {
-        return std::make_unique<FeluccaPortEngine>(FE_ENGINE_WHEEL, "wheel", "WHEEL (FM-1)");
+        return withFx<FeluccaPortEngine>(FE_ENGINE_WHEEL, "wheel", "WHEEL (FM-1)");
     });
-    registerEngine("fm6", [] { return std::make_unique<Fm6Engine>(); });
-    registerEngine("physical", [] { return std::make_unique<PhysicalEngine>(); });
-    registerEngine("plaits", [] { return std::make_unique<PlaitsEngine>(); });
-    registerEngine("drum", [] { return std::make_unique<DrumEngine>(); });
+    registerEngine("fm6", [] { return withFx<Fm6Engine>(); });
+    registerEngine("physical", [] { return withFx<PhysicalEngine>(); });
+    registerEngine("plaits", [] { return withFx<PlaitsEngine>(); });
+    registerEngine("drum", [] { return withFx<DrumEngine>(); });
+    registerEngine("beatbox", [] { return withFx<BeatboxEngine>(); });
+    registerEngine("soline", [] { return withFx<SolineEngine>(); });
+    registerEngine("viper", [] { return withFx<ViperEngine>(); });
+    registerEngine("hypersaw", [] { return withFx<HypersawEngine>(); });
+    registerEngine("jove", [] { return withFx<JoveEngine>(); });
+    registerEngine("acid", [] { return withFx<AcidEngine>(); });
+    registerEngine("mutant", [] { return withFx<MutantEngine>(); });
+    registerEngine("wavescan", [] { return withFx<WavescanEngine>(); });
+    registerEngine("motor", [] { return withFx<MotorEngine>(); });
+    registerEngine("rotor", [] { return withFx<RotorEngine>(); });
+    registerEngine("critter", [] { return withFx<CritterEngine>(); });
+    registerEngine("elements", [] { return withFx<ElementsEngine>(); });
+    registerEngine("dubsiren", [] { return withFx<DubsirenEngine>(); });
+    registerEngine("gizmo", [] { return withFx<GizmoEngine>(); });
+    registerEngine("brown", [] { return withFx<BrownEngine>(); });
+    registerEngine("tract", [] { return withFx<TractEngine>(); });
 }
 
 } // namespace zero

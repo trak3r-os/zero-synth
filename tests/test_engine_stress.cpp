@@ -9,6 +9,7 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -414,6 +415,7 @@ ZERO_TEST(EngineStress, EveryFactoryPresetLoadsAndRendersCleanly) {
     const fs::path root = ZERO_PRESETS_DIR;
     ZERO_CHECK(fs::exists(root));
     int count = 0;
+    unsigned item = 0;
     for (auto& id : allEngines()) {
         fs::path dir = root / id;
         if (!fs::exists(dir)) continue;
@@ -422,9 +424,8 @@ ZERO_TEST(EngineStress, EveryFactoryPresetLoadsAndRendersCleanly) {
             if (ent.path().extension() == ".json") files.push_back(ent.path());
         std::sort(files.begin(), files.end());
         for (auto& f : files) {
-            // Some preset folders hold presets written for another engine
-            // (e.g. presets/gfunk/*.json target 'fm' or 'digital'): load each
-            // one into the engine it names.
+            if (!zero::test::shardOwns(item++)) { ++count; continue; }
+            // Load each one into the engine it names, whatever its folder.
             Preset parsed;
             std::string perr;
             const std::string text = readFile(f);
@@ -534,6 +535,43 @@ ZERO_TEST(EngineStress, OutputIsIndependentOfHostBlockSize) {
     }
 }
 
+ZERO_TEST(EngineStress, SettingSentWithTheFirstNoteBelongsToIt) {
+    // A preset change or a tracker step sends its values in the same block as
+    // the note. On a silent engine they must count from the first sample, as if
+    // they had arrived a block earlier, not slide in while the note starts.
+    for (auto& id : allEngines()) {
+        const auto probe = make(id, 44100.0, 128);
+        if (!probe) continue;
+        for (const auto& d : probe->parameterDescriptors()) {
+            const float value = probe->getParameter(d.id) > 0.5f ? 0.1f : 0.9f;
+            std::vector<float> out[2];
+            for (int late = 0; late < 2; ++late) {
+                auto e = make(id, 44100.0, 128);
+                stmlib::Random::Seed(5);
+                std::srand(5);
+                std::array<float, 128> l{}, r{};
+                if (!late) e->setParameter(d.id, value);
+                e->process(l.data(), r.data(), 128);
+                if (late) e->setParameter(d.id, value);
+                e->noteOn(36, 0.8f, 0);
+                for (int b = 0; b < 8; ++b) {
+                    l.fill(0.0f);
+                    r.fill(0.0f);
+                    e->process(l.data(), r.data(), 128);
+                    out[late].insert(out[late].end(), l.begin(), l.end());
+                    out[late].insert(out[late].end(), r.begin(), r.end());
+                }
+            }
+            double diff = 0.0;
+            for (std::size_t i = 0; i < out[0].size(); ++i) diff += std::fabs(out[0][i] - out[1][i]);
+            if (diff > 1e-4)
+                std::printf("  engine '%s': %s (%u) reaches the first note late (%g)\n", id.c_str(), d.name.c_str(),
+                            static_cast<unsigned>(d.id), diff);
+            ZERO_CHECK(diff <= 1e-4);
+        }
+    }
+}
+
 ZERO_TEST(EngineStress, NoDcOffsetOnDefaultPatchesAndFactoryPresets) {
     // A pulse that is not 50 % (chorus_poly default PWM = 5 %) or a wavefolded
     // asymmetric morph (digital/pad_espectral) leaves DC in the output: it
@@ -554,7 +592,9 @@ ZERO_TEST(EngineStress, NoDcOffsetOnDefaultPatchesAndFactoryPresets) {
         }
         return sum / static_cast<double>(n);
     };
+    unsigned item = 0;
     for (auto& id : allEngines()) {
+        if (!zero::test::shardOwns(item++)) continue;
         auto e = make(id);
         if (!e) { ZERO_CHECK(false); continue; }
         double dc = meanOf(*e);
@@ -562,18 +602,21 @@ ZERO_TEST(EngineStress, NoDcOffsetOnDefaultPatchesAndFactoryPresets) {
         ZERO_CHECK(std::fabs(dc) <= 0.03);
     }
     const fs::path root = ZERO_PRESETS_DIR;
-    for (auto& dirEnt : fs::directory_iterator(root)) {
-        if (!dirEnt.is_directory()) continue;
-        for (auto& f : fs::directory_iterator(dirEnt.path())) {
-            if (f.path().extension() != ".json") continue;
-            const std::string text = readFile(f.path());
+    std::vector<fs::path> all; // sorted: every shard must see the same order
+    for (auto& f : fs::recursive_directory_iterator(root))
+        if (f.path().extension() == ".json") all.push_back(f.path());
+    std::sort(all.begin(), all.end());
+    {
+        for (auto& f : all) {
+            if (!zero::test::shardOwns(item++)) continue;
+            const std::string text = readFile(f);
             Preset p;
             std::string err;
             if (!presetFromJson(text, p, err)) continue;
             auto e = make(p.engineId);
             if (!e || !loadPresetIntoEngine(text, *e, err)) continue;
             double dc = meanOf(*e);
-            if (std::fabs(dc) > 0.03) std::printf("  preset %s: DC %.4f\n", f.path().string().c_str(), dc);
+            if (std::fabs(dc) > 0.03) std::printf("  preset %s: DC %.4f\n", f.string().c_str(), dc);
             ZERO_CHECK(std::fabs(dc) <= 0.03);
         }
     }

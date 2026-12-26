@@ -1,21 +1,24 @@
-// ZERO-OS — FM engine, 4 operators with independent envelopes.
-// Three topologies: CHAIN (1->2->3->4), PAIRS (1->3, 2->4), MULTI_MOD
-// (1,2,3 -> 4). Per-op ratio/level/decay, bounded feedback on the last
-// operator. Macros (stable IDs 21..24): RATIO / INDEX / FEEDBACK / DECAY.
-// Velocity drives modulation index (timbre) and level.
+// ZERO-OS — FM engine: four operators, eight voices, nine algorithms.
+// Phase modulation with six operator waveforms, per-operator envelopes,
+// velocity and detune, wide or fixed frequency ranges, feedback on either end
+// of the stack, a detuned stereo double of the whole stack, a resonant
+// low-pass, key scaling, pitch envelope and LFO. Modulation depth is
+// limited per voice so that the side bands stay below Nyquist: high keys lose
+// index instead of folding back as inharmonic noise.
+// Macros (stable IDs 21..24): RATIO / INDEX / FEEDBACK / DECAY.
 #pragma once
 
-#include "core/engine.h"
-#include "core/voice_manager.h"
-#include "dsp/envelope.h"
-#include "dsp/smoother.h"
+#include "dsp/fm_ops.h"
+#include "engines/va_engine_base.h"
 
 #include <array>
 
 namespace zero {
 
 namespace fm_param {
-constexpr ParameterId kTopology = 1; // enum: 0 chain, 1 pairs, 2 multi-mod
+// Enum of 9. CHAIN, PAIRS and MULTI MOD were the only three options once;
+// they sit at 0, 4 and 8 so that their stored values (0, 0.5, 1) still match.
+constexpr ParameterId kTopology = 1;
 constexpr ParameterId kVolume = 2;
 constexpr ParameterId kOpRatio1 = 3;
 constexpr ParameterId kOpRatio2 = 4;
@@ -31,55 +34,97 @@ constexpr ParameterId kOpDecay3 = 13;
 constexpr ParameterId kOpDecay4 = 14;
 constexpr ParameterId kFeedback = 15; // bounded 0..0.9
 constexpr ParameterId kSustain = 16;  // op envelope sustain level (held chords)
+constexpr ParameterId kRelease = 17;
+constexpr ParameterId kKeyIndex = 18;
+constexpr ParameterId kKeyDecay = 19;
+constexpr ParameterId kFeedbackOp = 20;
 constexpr ParameterId kMacroRatio = 21;  // fine ratio multiplier on op2
 constexpr ParameterId kMacroIndex = 22;  // global index scale
-constexpr ParameterId kMacroFeedback = 23;
+constexpr ParameterId kMacroFeedback = 23; // alias of FEEDBACK
 constexpr ParameterId kMacroDecay = 24;  // global decay scale
+constexpr ParameterId kOpAttack1 = 25;   // per-operator blocks of four
+constexpr ParameterId kOpSustain1 = 29;  // added to SUSTAIN
+constexpr ParameterId kOpVelocity1 = 33;
+constexpr ParameterId kOpDetune1 = 37;
+constexpr ParameterId kOpWave1 = 41;
+constexpr ParameterId kPitchEnv = 45;
+constexpr ParameterId kPitchTime = 46;
+constexpr ParameterId kLfoRate = 47;
+constexpr ParameterId kVibrato = 48;
+constexpr ParameterId kLfoIndex = 49;
+constexpr ParameterId kLfoDelay = 50;
+constexpr ParameterId kMode = 51;
+constexpr ParameterId kGlide = 52;
+constexpr ParameterId kSpread = 53;
+constexpr ParameterId kOpRange1 = 54;    // x1, x2, x4 or fixed frequency (RATIO x 100 Hz)
+constexpr ParameterId kDual = 58;        // second, detuned operator stack on the other side
+constexpr ParameterId kCutoff = 59;      // low-pass after the operators, 18 kHz = off
+constexpr ParameterId kResonance = 60;
+constexpr ParameterId kFilterEnv = 61;   // octaves, follows the envelope of OP1
 } // namespace fm_param
 
-class FmEngine final : public SynthEngine {
+class FmEngine final : public VaEngineBase {
 public:
     FmEngine();
 
-    bool initialize(double sampleRate, unsigned int maxBlockSize) override;
-    void reset() override;
-    void noteOn(int note, float velocity, std::uint32_t sampleOffset = 0) override;
-    void noteOff(int note, std::uint32_t sampleOffset = 0) override;
-    void handleEvent(const MidiEvent& event) override;
-    void setParameter(ParameterId id, float normalizedValue) override;
-    float getParameter(ParameterId id) const override;
-    const std::vector<ParameterDescriptor>& parameterDescriptors() const override {
-        return params_.descriptors();
-    }
-    const EngineInfo& info() const override { return info_; }
-    void process(float* left, float* right, unsigned int frames) override;
-    unsigned int activeVoiceCount() const override { return voices_.activeCount(); }
+protected:
+    bool onInitialize() override;
+    void onReset() override;
+    void onParameter(unsigned index) override;
+    void onControl() override;
+    void voiceStart(unsigned v, int note, float velocity, bool legato) override;
+    void voiceRelease(unsigned v) override;
+    void voiceKill(unsigned v) override;
+    bool voiceActive(unsigned v) const override { return voices_[v].active; }
+    void voiceControl(unsigned v) override;
+    void voiceRender(unsigned v, float* l, float* r, unsigned n) override;
 
 private:
-    static constexpr unsigned int kOps = 4;
-    struct Voice {
-        std::array<float, kOps> phase{};
-        std::array<AdsrEnvelope, kOps> env;
-        std::array<float, kOps> out{};
-        int note = -1;
-        float velocity = 0.0f;
-        float baseFreq = 440.0f;
-        float fbState = 0.0f; // per-voice feedback history
+    static constexpr unsigned kOps = 4;
+    struct Op {
+        std::uint32_t phase = 0, inc = 0;
+        std::uint32_t phase2 = 0, inc2 = 0; // the DUAL copy
+        dsp::Ramp amp;       // turns for a modulator, output level for a carrier
+        dsp::AnalogEnv env;  // runs per control tick
     };
+    struct Voice {
+        bool active = false, ending = false;
+        bool fresh = false;  // started from silence, ramps not primed yet
+        float velocity = 0.0f;
+        float lfoFade = 1.0f;
+        dsp::GlidePitch pitch;
+        dsp::DecayEnv pitchEnv;
+        dsp::Ramp feedback;
+        float history[2] = {0.0f, 0.0f}, history2[2] = {0.0f, 0.0f};
+        dsp::SvfFilter filter[2];
+        dsp::DcBlocker dc[2];
+        bool filtered = false, stereo = false;
+        std::array<Op, kOps> op;
+        std::array<float, kOps> panL{}, panR{};
+    };
+    void setEnvelopes(Voice& v);
+    void renderStack(Voice& v, bool second, float* l, float* r, unsigned n);
 
-    EngineInfo info_;
-    ParameterSet params_;
-    VoiceManager voices_;
-    std::vector<Voice> dspVoices_;
-    std::vector<float> blockBuffer_;
-    double sampleRate_ = 48000.0;
-    float masterVolume_ = 0.8f;
-    int pitchBend_ = 0;
+    std::array<Voice, 8> voices_{};
+    unsigned algorithm_ = 0;
+    std::array<float, kOps> ratio_{};     // relative to the note, or Hz when fixed
+    std::array<bool, kOps> fixed_{};
+    std::array<dsp::OpWave, kOps> wave_{};
+    unsigned feedbackOp_ = 3;
+    float dualRatio_ = 1.0f, dualGain_ = 1.0f;
+    bool dual_ = false;
+    float glideCoef_ = 1.0f, pitchCoef_ = 0.0f, lfo_ = 0.0f;
+    float lastNote_ = -1.0f;
+    bool envDirty_ = false;
+    dsp::Lfo lfoGen_;
 
-    OnePoleSmoother smIndex_, smFeedback_, smDecay_, smRatio_;
-
-    float voiceFrequency(const Voice& v) const;
-    void startVoice(unsigned int slot, int note, float velocity);
+    // Dense parameter indexes, in definition order.
+    unsigned topology_, volume_, feedback_, fbSrc_, index_, macroRatio_;
+    unsigned ratioP_[kOps], range_[kOps], detune_[kOps], level_[kOps], waveP_[kOps], vel_[kOps];
+    unsigned attack_[kOps], decay_[kOps], opSustain_[kOps];
+    unsigned sustain_, release_, macroDecay_, keyIndex_, keyDecay_;
+    unsigned pitchEnv_, pitchTime_, lfoRate_, vibrato_, lfoIndex_, lfoDelay_, mode_, glide_, spread_;
+    unsigned dualP_, cutoff_, resonance_, filterEnv_;
 };
 
 } // namespace zero

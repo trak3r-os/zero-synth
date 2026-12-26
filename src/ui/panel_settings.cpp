@@ -7,6 +7,26 @@
 
 namespace zero::ui {
 
+namespace {
+// Lower case, as the file stores them.
+constexpr const char* kScopeWords[kScopeModeCount] = {"line", "fill", "mirror", "spectrum", "xy"};
+constexpr const char* kSaverWords[kSaverModeCount] = {"off", "terrain", "stars"};
+
+template <typename Mode, int N>
+void readWord(const std::string& word, const char* const (&words)[N], Mode& mode) {
+    for (int i = 0; i < N; ++i)
+        if (word == words[i]) mode = static_cast<Mode>(i);
+}
+} // namespace
+
+const char* saverModeName(SaverMode mode) {
+    switch (mode) {
+    case SaverMode::Off: return "OFF";
+    case SaverMode::Terrain: return "TERRAIN";
+    case SaverMode::Stars: return "STARS";
+    }
+    return "";
+}
 
 std::uint8_t stepChoice(const std::uint8_t* table, unsigned count, std::uint8_t value, int delta) {
     if (count == 0) return value;
@@ -64,6 +84,8 @@ PanelSettings sanitize(PanelSettings s) {
     s.dimLevel = std::clamp<std::uint8_t>(s.dimLevel, 1, 100);
     s.sleepAfterMin = std::min<std::uint8_t>(s.sleepAfterMin, 240);
     if (!isValidBlock(s.blockFrames)) s.blockFrames = 0; // only the offered periods are accepted
+    if (static_cast<int>(s.scope) >= kScopeModeCount) s.scope = ScopeMode::Fill;
+    if (static_cast<int>(s.saver) >= kSaverModeCount) s.saver = SaverMode::Terrain;
     return s;
 }
 
@@ -77,12 +99,15 @@ bool loadPanelSettings(const std::string& path, PanelSettings& out) {
         if (!eq) continue;
         *eq = '\0';
         const char* key = line;
-        if (!std::strcmp(key, "usb_mode")) { // the only non-numeric key; unknown words keep the current value
+        const bool usb = !std::strcmp(key, "usb_mode"), scope = !std::strcmp(key, "scope");
+        if (usb || scope || !std::strcmp(key, "saver")) { // words; unknown ones keep the current value
             // Exact words only, like scripts/usb-mode.sh: the panel must never show a mode the
             // privileged applier would read differently ("audioX" is neither).
             std::string word(eq + 1);
             while (!word.empty() && (word.back() == '\n' || word.back() == '\r')) word.pop_back();
-            if (word == "audio") s.usbMode = UsbMode::Audio;
+            if (scope) readWord(word, kScopeWords, s.scope);
+            else if (!usb) readWord(word, kSaverWords, s.saver);
+            else if (word == "audio") s.usbMode = UsbMode::Audio;
             else if (word == "ethernet") s.usbMode = UsbMode::Ethernet;
             continue;
         }
@@ -110,10 +135,11 @@ bool savePanelSettings(const std::string& path, const PanelSettings& s) {
     if (!f) return false;
     const int n = std::fprintf(f,
                                "brightness=%u\ndim_after_min=%u\ndim_level=%u\nsleep_after_min=%u\n"
-                               "flip=%u\nreverse_encoder=%u\nusb_mode=%s\n",
+                               "flip=%u\nreverse_encoder=%u\nusb_mode=%s\nscope=%s\nsaver=%s\n",
                                s.brightness, s.dimAfterMin, s.dimLevel, s.sleepAfterMin,
                                s.flip ? 1u : 0u, s.reverseEncoder ? 1u : 0u,
-                               s.usbMode == UsbMode::Audio ? "audio" : "ethernet");
+                               s.usbMode == UsbMode::Audio ? "audio" : "ethernet",
+                               kScopeWords[static_cast<int>(s.scope)], kSaverWords[static_cast<int>(s.saver)]);
     // Only written once the user chose a period; an absent line leaves the daemon's own value.
     if (n > 0 && s.blockFrames != 0 && isValidBlock(s.blockFrames))
         std::fprintf(f, "block=%u\n", static_cast<unsigned>(s.blockFrames));

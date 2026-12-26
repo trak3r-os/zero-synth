@@ -5,6 +5,8 @@
 // the audio thread).
 #pragma once
 
+#include "ui/scope_view.h"
+
 #include <cstdint>
 #include <string>
 
@@ -18,6 +20,11 @@ namespace zero::ui {
 // daemon have no privileges to touch the USB gadget themselves.
 enum class UsbMode : std::uint8_t { Ethernet, Audio };
 
+// What a panel that nobody touches shows while it is dimmed.
+enum class SaverMode : std::uint8_t { Off, Terrain, Stars }; // Off = the screen that was open
+constexpr int kSaverModeCount = 3;
+const char* saverModeName(SaverMode mode);
+
 struct PanelSettings {
     std::uint8_t brightness = 80;   // percent, 10..100
     std::uint8_t dimAfterMin = 2;   // 0 = never dim
@@ -29,12 +36,14 @@ struct PanelSettings {
     // Audio period in frames (one of SettingChoices::kBlock) chosen on the panel; 0 = never chosen,
     // the daemon keeps its --block / ZERO_BLOCK value. Applied live by the daemon, not by the panel.
     std::uint16_t blockFrames = 0;
+    ScopeMode scope = ScopeMode::Fill;       // picture on Home; also changed by a long push there
+    SaverMode saver = SaverMode::Terrain;
 
     bool operator==(const PanelSettings& o) const {
         return brightness == o.brightness && dimAfterMin == o.dimAfterMin &&
                dimLevel == o.dimLevel && sleepAfterMin == o.sleepAfterMin && flip == o.flip &&
                reverseEncoder == o.reverseEncoder && usbMode == o.usbMode &&
-               blockFrames == o.blockFrames;
+               blockFrames == o.blockFrames && scope == o.scope && saver == o.saver;
     }
     bool operator!=(const PanelSettings& o) const { return !(*this == o); }
 };

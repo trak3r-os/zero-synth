@@ -3,9 +3,10 @@
  * voice and patch state, so a control worker can prepare a second instance
  * while another plays.
  * The DSP is fixed-point C99 at FS = 44100 Hz with a 32-sample render
- * quantum (CTL); fe_render() accepts arbitrary caller block sizes and
- * preserves the upstream control timing by buffering to the 32-frame
- * quantum. No allocation, no library calls in the render path.
+ * quantum (FE_QUANTUM). The caller keeps that clock: every quantum it calls
+ * fe_begin_quantum() once and fe_render_slot() for each sounding slot, so it
+ * can detune, pan and filter the slots of a key separately. No allocation, no
+ * library calls in the render path.
  */
 #ifndef ZERO_FELUCCA_BRIDGE_H
 #define ZERO_FELUCCA_BRIDGE_H
@@ -31,7 +32,8 @@ enum {
     FE_P_COUNT
 };
 
-#define FE_NVOICE 8
+#define FE_NVOICE 32   /* 8 keys, up to 4 slots stacked on each */
+#define FE_QUANTUM 32
 
 fe_inst_t* fe_create(void);
 void fe_destroy(fe_inst_t* inst);
@@ -53,16 +55,31 @@ void fe_panic(fe_inst_t* inst); /* all sound off immediately */
 void fe_set_param(fe_inst_t* inst, int pidx, int16_t value);
 int16_t fe_get_param(const fe_inst_t* inst, int pidx);
 
-/* Render n samples (any n) of the active engine into out[] (adds, never
- * overwrites; out must hold n int32). bend16 = pitch bend in 1/16 semitone.
- * cutoff_mod / shape_mod are the block's modulated filter cutoff and shape
- * offsets (0..127 << 8 and around 64 << 8). Returns the number of sounding
- * voices this call. */
-uint32_t fe_render(fe_inst_t* inst, int32_t* out, uint32_t n, int32_t bend16,
-                   int32_t cutoff_mod, int32_t shape_mod);
+void fe_kill_slot(fe_inst_t* inst, int slot); /* one slot off immediately */
 
-/* Number of currently sounding voices. */
-uint32_t fe_active_voices(const fe_inst_t* inst);
+/* Moves the oscillator phases of a slot (after fe_note_on), so that stacked
+ * slots do not start in step. */
+void fe_shift_phase(fe_inst_t* inst, int slot, uint32_t phase);
+
+/* Another note for a sounding slot without a new attack (legato). */
+void fe_set_note(fe_inst_t* inst, int slot, uint8_t note);
+
+/* Once per quantum, before its slots: what the core runs per part (rotor). */
+void fe_begin_quantum(fe_inst_t* inst);
+
+typedef struct {
+    int32_t pitch16;    /* pitch in 1/16 semitone */
+    int32_t fine;       /* and above it: increment * (1 + fine / 4096) */
+    int32_t cutoff_mod; /* offset of the core's cutoff, DCW or tone, +-127 << 8 */
+    int32_t shape_mod;  /* offset of its shape (pulse width, sync, colour), +-64 << 8 */
+} fe_mod_t;
+
+/* Renders FE_QUANTUM samples of one slot, adding into out[]. amp[] receives the
+ * voice level at the start and the end of the quantum (Q15, with velocity).
+ * Returns 0 when the slot was silent. */
+int fe_render_slot(fe_inst_t* inst, int slot, int32_t* out, const fe_mod_t* mod, int32_t amp[2]);
+
+int fe_slot_active(const fe_inst_t* inst, int slot);
 
 /* The engines' parameter descriptors for UI/presets (per engine):
  * label + range of the eight EDIT params. Returns count (8). */
@@ -75,6 +92,9 @@ void fe_edit_desc(int engine, int idx, const char** label, int16_t* min, int16_t
 int fe_edit_fmt(int engine, int idx);
 int fe_edit_is_enum(int engine, int idx);
 const char* const* fe_edit_names(int engine, int idx);
+
+/* Title of EDIT page 0 (params 0..3) or 1 (params 4..7). */
+const char* fe_page_title(int engine, int page);
 
 /* The engine's display name ("LOFI", "TRIO", ...), 0 for an invalid index. */
 const char* fe_engine_name(int engine);

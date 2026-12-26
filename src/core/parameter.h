@@ -3,6 +3,7 @@
 // normalized (0..1) value store shared by all engines and transports.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,6 +19,10 @@ enum class ParameterType : std::uint8_t {
     Toggle        // 0 or 1
 };
 
+// How a Continuous parameter maps 0..1 to its range. Exponential (min must be
+// > 0) gives equal ratios per step: right for frequencies and times.
+enum class ParameterCurve : std::uint8_t { Linear, Exponential };
+
 struct ParameterDescriptor {
     ParameterId id = 0;             // stable identifier, independent of display name
     std::string name;               // short display name, e.g. "CUTOFF"
@@ -26,7 +31,9 @@ struct ParameterDescriptor {
     float max = 1.0f;
     float defaultValue = 0.0f;      // in real units (or index for enumerated)
     std::string unit;               // e.g. "Hz", "ms", "%"
-    std::vector<std::string> options; // enumerated: option labels
+    std::vector<std::string> options = {}; // enumerated: option labels
+    ParameterCurve curve = ParameterCurve::Linear;
+    std::string group = {}; // panel page, e.g. "OSC 1", "FILTER", "FX" ("" = the panel decides)
 };
 
 // Normalized parameter value store. All engine parameters are addressed by
@@ -35,7 +42,13 @@ struct ParameterDescriptor {
 class ParameterSet {
 public:
     void define(const ParameterDescriptor& desc);
-    bool has(ParameterId id) const;
+    bool has(ParameterId id) const { return indexOf(id) >= 0; }
+    // Position in descriptors(), -1 when unknown.
+    int indexOf(ParameterId id) const {
+        for (std::size_t i = 0; i < ids_.size(); ++i)
+            if (ids_[i] == id) return static_cast<int>(i);
+        return -1;
+    }
     const ParameterDescriptor* descriptor(ParameterId id) const;
     const std::vector<ParameterDescriptor>& descriptors() const { return descriptors_; }
 
@@ -52,6 +65,10 @@ public:
 
 private:
     std::vector<ParameterDescriptor> descriptors_;
+    // The ids alone, parallel to descriptors_: a search touches a few hundred
+    // bytes instead of one cache line per descriptor (a preset load on the
+    // audio thread does a few hundred searches).
+    std::vector<ParameterId> ids_;
     std::vector<float> values_; // normalized, parallel to descriptors_
 };
 

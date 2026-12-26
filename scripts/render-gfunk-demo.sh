@@ -11,7 +11,7 @@ RENDER() { env -u LD_LIBRARY_PATH "$BUILD_DIR/tools/zero-render-preset" "$@"; }
 MIX() { env -u LD_LIBRARY_PATH "$BUILD_DIR/tools/zero-mix-wav" "$@"; }
 mkdir -p "$OUT"
 
-P="$ROOT/presets/gfunk"
+P="$ROOT/presets/gfunk" # the FM and Digital patches of the bank live with their engines
 
 # 1. Each patch rendered separately (plain, velocity sweep, macro sweep).
 for spec in "gfunk glide_whistle 72" "gfunk cruise_bass 36" "gfunk rubber_bass 40" \
@@ -20,9 +20,9 @@ for spec in "gfunk glide_whistle 72" "gfunk cruise_bass 36" "gfunk rubber_bass 4
   eng="$1"; name="$2"; note="$3"
   # render-preset plays a fixed phrase; the note argument only documents pitch
   # register. Plain render:
-  RENDER --engine "$eng" --preset "$P/$name.json" --out "$OUT/${name}.wav" --seconds 4
-  RENDER --engine "$eng" --preset "$P/$name.json" --out "$OUT/${name}_vel.wav" --seconds 4 --velocity-sweep
-  RENDER --engine "$eng" --preset "$P/$name.json" --out "$OUT/${name}_macro.wav" --seconds 4 --macro-sweep
+  RENDER --engine "$eng" --preset "$ROOT/presets/$eng/$name.json" --out "$OUT/${name}.wav" --seconds 4
+  RENDER --engine "$eng" --preset "$ROOT/presets/$eng/$name.json" --out "$OUT/${name}_vel.wav" --seconds 4 --velocity-sweep
+  RENDER --engine "$eng" --preset "$ROOT/presets/$eng/$name.json" --out "$OUT/${name}_macro.wav" --seconds 4 --macro-sweep
 done
 
 # 2. First acceptance: Glide Whistle + Cruise Bass, separately and together.

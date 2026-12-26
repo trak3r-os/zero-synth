@@ -11,15 +11,17 @@
 ![Target](https://img.shields.io/badge/target-Raspberry%20Pi%20Zero%20(ARMv6)-C51A4A?logo=raspberrypi&logoColor=white)
 ![No NEON](https://img.shields.io/badge/ARMv6-no%20NEON-informational)
 ![Audio](https://img.shields.io/badge/audio-ALSA%20direct-green)
-![Engines](https://img.shields.io/badge/engines-19-orange)
-![Presets](https://img.shields.io/badge/factory%20presets-203-orange)
-![Tests](https://img.shields.io/badge/tests-287%20cases%20%C2%B7%2036%20suites-brightgreen)
+![Engines](https://img.shields.io/badge/engines-36-orange)
+![Presets](https://img.shields.io/badge/factory%20presets-2132-orange)
+![Tests](https://img.shields.io/badge/tests-699%20cases%20%C2%B7%2067%20suites-brightgreen)
 ![Sanitizers](https://img.shields.io/badge/ASan%20%2B%20UBSan-clean-brightgreen)
 
-![ZERO-OS OLED panel screens](docs/images/oled-sheet.png)
+<img src="docs/images/panel-tour.gif" width="660" alt="A tour of the panel: boot, live scope, engine browser, a random sound, sweeping a filter, spectrum">
 
-<sub>The panel screens above are the firmware's own frames (Home and its menu selector, Engine list, macro edit, Performance, xrun alert, and the Settings screen idle, editing and scrolled), drawn through the same
-SSD1306 framebuffer that is flushed to the OLED. They are renders of that code, not photographs.</sub>
+<sub>Every picture of the panel on this page is made of the firmware's own frames, drawn by the code that drives the OLED,
+with the engine really playing (`zero-oled-shot`). They are renders, not photographs.</sub>
+
+**[Engines](#engines)** · **[Panel](#the-panel-oled--encoder)** · **[On the board](#measured-on-the-board)** · **[Quick start](#quick-start)** · **[Documentation](#documentation)**
 
 </div>
 
@@ -32,11 +34,13 @@ whole user interface.
 
 > Small hardware. Many sounds. Open architecture.
 
-- **19 synthesis engines** behind one Engine SDK: subtractive, FM, phase distortion, physical modelling, Plaits models, drums, pads.
-- **203 factory presets**, versioned JSON, validated against the engine id.
+- **36 synthesis engines** behind one Engine SDK: virtual-analog classics (dual-filter VA, super saw, three-oscillator ladder mono, five-voice poly mod, DCO chorus poly, twin-VCO flagship, acid bass line, string machine), FM, wavetables, macro-oscillators, physical models, drums, and **simulators** (engines, rotors, dub sirens, gadgets, animals, weather, a singing throat and a very rude trombone).
+- **An effects rack on every engine**: drive, bass, chorus, phaser, delay and reverb, stored with the preset.
+- **2132 factory presets** in 16 categories, 32 to 97 per engine. Plain versioned JSON.
+- **A randomizer for every engine**: it breeds new patches from the engine's own presets, listens to them silently and rejects the broken ones before you hear anything.
 - **Four stable macros per engine (CC 21–24)**, so a Tracker track can sweep any engine the same way.
 - **Real-time safe audio path**: ALSA directly, preallocated buffers, a bounded MIDI event queue, no allocation or I/O in the audio thread, xruns counted and reported.
-- **Graphical OLED panel** with an encoder menu, a live audio-thread `CPU` readout and a Settings screen (brightness, auto-dim, sleep, flip, encoder direction, USB mode).
+- **Graphical OLED panel** for one encoder: live scope, an engine browser with emblems, presets by category, a page with its own picture for **every** parameter (envelopes, filter curves, FM algorithms), a random sound generator with undo, user presets, performance readout and settings.
 - **Two USB profiles**: gadget behind an Audioface, or standalone with the Tracker plugged straight into the Pi Zero.
 - **Configurable audio block** (`--block`, `ZERO_BLOCK`, or Settings > PERIOD on the panel, applied without a restart): about 30 / 17 / 10 ms MIDI-to-sound at 256 / 128 / 64 frames on the real USB path, with the limits listed in [Performance](docs/PERFORMANCE.md).
 - **3D-printable enclosure** (STL) with an OLED window, screw bosses and vents.
@@ -85,25 +89,33 @@ app (the MIDI Monitor, handy to watch ZERO-OS traffic).
 
 ## The panel (OLED + encoder)
 
-One 128×64 SSD1306 and one EC11 encoder navigate six screens: **turn** to move the highlight, **push** to select,
-**hold** to go back. They are drawn graphically (header band, voice pips, load/peak meters, macro sliders,
-scrollable lists) through `drawPanel()` in [panel_view.cpp](src/ui/panel_view.cpp). A 16×8 text frame
-(`PanelModel::renderLines()`) drives the terminal simulator and the tests.
+One 128×64 SSD1306 and one EC11 encoder: **turn** to move, **push** to enter or confirm, **hold** to go back or undo.
+Turning fast takes bigger steps and jumps from group to group in the lists.
 
-| Screen | What it shows |
+| Screen | What it does |
 | --- | --- |
-| **Home** | Engine, preset, live voice count, output meter, MIDI lamp, audio status chip, `CPU nn%` (audio-thread DSP load, not whole-system CPU), and the menu selector |
-| **Engine** | Pick any of the registered engines |
-| **Preset** | Factory presets of the active engine. Turning previews the highlighted preset on the engine once the knob rests; push keeps it and goes Home; hold goes Home and reloads the preset loaded on entry |
-| **Macros** | The four engine macros with sliders. Push enters edit, turn changes the value, push confirms (the confirmed value stays on screen until the audio thread has applied it), hold restores the value at entry |
-| **Performance** | Voices, render load, worst block time, peak level, xruns, late blocks, from an audio-owned telemetry snapshot |
-| **Settings** | Brightness, auto-dim and minimum-brightness sleep timers, dim level, flip 180°, encoder direction, audio period (64 / 128 / 256 / 512 frames), USB mode (Ethernet or audio; audio has no Ethernet and no SSH). Applied live, saved on confirm |
+| **Home** | Engine, sound, live scope (line, fill, mirror, spectrum or XY; hold to change), level, voices, MIDI lamp, `CPU nn%` (audio-thread DSP load, not whole-system CPU) and the menu |
+| **Engine** | A card with an emblem per engine, grouped by family |
+| **Preset** | Factory presets by category, then your own. Turning plays the highlighted one once the knob rests; push keeps it, hold brings back the sound you had |
+| **Random** | A die: a new sound, a mutation of the current one, or new values for one section, auditioned before you hear it. Eight steps of undo |
+| **Sound** | Every parameter of the engine in pages, with envelope, filter, waveform and FM algorithm drawings that follow the knob. Double push rolls a page |
+| **Macros** | The four engine macros (CC 21–24) as dials |
+| **Save** | Stores the sound as a user preset; replaces or deletes one |
+| **Performance** | Load with its history, voices, worst block time, peak level, xruns, late blocks |
+| **Settings** | Brightness, auto-dim, dim level, sleep, flip, encoder direction, audio period, USB mode (audio has no Ethernet and no SSH), scope picture, screensaver |
 
 <p align="center">
-  <img src="docs/images/oled-home-menu.png" width="32%" alt="Home screen with the menu selector">
-  <img src="docs/images/oled-settings-edit.png" width="32%" alt="Settings: editing the brightness">
-  <img src="docs/images/oled-macro-edit.png" width="32%" alt="Macro editing">
+  <img src="docs/images/oled-home-menu.png" width="32%" alt="Home screen with the menu">
+  <img src="docs/images/oled-sound-env-edit.png" width="32%" alt="Sound: editing the decay of an envelope">
+  <img src="docs/images/oled-random-landed.png" width="32%" alt="Random: a new sound has landed">
 </p>
+
+<details>
+<summary><b>Every screen of the panel</b> (47 pictures)</summary>
+
+![Every screen of the panel](docs/images/oled-sheet.png)
+
+</details>
 
 The panel never switches the display off: after the dim time it drops to the dim level, and after the sleep time to
 the minimum brightness. Any input restores full brightness. Full behaviour and wiring: [Panel](docs/PANEL.md),
@@ -131,17 +143,42 @@ encoder knob (18 × 18 × 12 mm). The image is a render of those STL files.
 
 ## Engines
 
+![The cards of the 36 engines, as the panel shows them](docs/images/engines.png)
+
 | Family | Engines |
 | --- | --- |
-| Reference / West Coast / FM | `sine`, `westcoast` (complex oscillator), `fm` (4-op, 3 topologies), `fm6` (6-op) |
-| Digital / G-funk | `digital` (formant + wavetable), `gfunk` |
-| Original synths (this project, MIT) | `chorus_poly` (Juno-style 6-voice), `ladder_mono` (4-pole ladder mono), `layered_pcm` (two-tone layered loops), `padsynth` (spectral pads) |
-| Felucca-Engines ports (MIT) | `analog`, `phase`, `lofi`, `trio`, `noise`, `wheel` |
-| Physical / modelled / percussive | `physical` (modal, membrane, string), `plaits` (string, modal, particle), `drum` (analog kick, snare, hat) |
+| Virtual analog | `viper` (two morphing oscillators, two filters with saturation between them, unison), `hypersaw` (stacks of nine saws, pump), `ladder_mono` (three oscillators, stereo ladder), `oracle` (five voices, sync, poly mod), `chorus_poly` (DCO poly with bucket-brigade chorus), `jove` (two VCOs, cross-mod, sync), `acid` (diode ladder, accent, slide), `gfunk` (portamento leads and basses), `soline` (string machine), `analog`, `phase` |
+| FM | `fm` (4 operators, 9 algorithms), `fm6` (6 operators, 32 algorithms) |
+| Digital | `mutant` (20 oscillator models), `wavescan` (24 wavetables, 7 warps), `digital` (formants and wavetables), `padsynth` (spectral pads), `layered_pcm` (attack and loop layers), `sine` (drawbars, subs), `westcoast` (complex oscillator, wavefolder, low-pass gate), `lofi`, `trio`, `noise`, `wheel` |
+| Physical | `physical` (bars, heads and strings; struck, plucked, bowed, blown), `plaits` (string, modal, particle) |
+| Drums | `beatbox` (8 analog-modelled kits), `drum` (kick, snare, hats) |
+| Simulators | `motor` (13 kinds of combustion engine), `rotor` (helicopter, jet, train, siren...), `dubsiren` (air horns, siren box, tape echo, spring), `gizmo` (31 gadgets: robots, phones, modem, Geiger...), `critter` (32 animals and monsters), `elements` (24 kinds of weather, water, fire, ice...), `tract` (a throat and mouth that sing, talk and beatbox), `brown` (the Brown Trombone) |
 
-Every engine implements the same [Engine SDK](docs/ENGINE_SDK.md), exposes macros on CC 21–24
-([map](docs/MACROS_AND_CONTROLS.md)) and ships factory presets ([format](docs/PRESET_FORMAT.md)).
-Engines never touch hardware; they only see the SDK interfaces.
+`analog`, `phase`, `lofi`, `trio`, `noise` and `wheel` wrap the MIT Felucca-Engines cores, `fm6` the Apache-2.0 msfa core and
+`plaits` part of the MIT Plaits DSP; the others are original code. Engines inspired by classic instruments reproduce
+the kind of circuit, not a particular product: no samples, ROMs or proprietary code.
+
+Macros, parameters and preset counts of every engine: [Engines](docs/ENGINES.md) (generated from the code).
+Every engine implements the same [Engine SDK](docs/ENGINE_SDK.md) and exposes four macros on CC 21–24
+([map](docs/MACROS_AND_CONTROLS.md)). Engines never touch hardware; they only see the SDK interfaces.
+
+The sounds were designed and checked by measurement (levels, spectra, tuning, CPU on a real Pi Zero). Nobody has
+gone through them by ear yet.
+
+## Measured on the board
+
+One ARMv6 core at 1 GHz, without NEON, runs all of this. Measured on a Pi Zero Rev 1.3 on 2026-12-26:
+
+| | |
+| --- | --- |
+| Load of an engine, every voice sounding | 6 % (`drum`) to 45 % (`hypersaw`) with its start patch |
+| Load of the 2132 presets, effects included | Half of them below 30 %, the heaviest 58 % |
+| Each engine for 14 s in real time (256 frames, ALSA Loopback) | 0 xruns; slowest block 3.8 ms of the 5.8 ms available |
+| Drawing the panel | At most 1.3 % of the CPU |
+| Reading the encoder | 0.05 % at rest, no detent lost at 0.8 ms per edge |
+
+Not measured yet: the new engines over the USB sound card and at 64 or 128 frames. Numbers per engine and how they
+were taken: [Performance](docs/PERFORMANCE.md).
 
 ## Quick start
 
@@ -153,8 +190,10 @@ scripts/build.sh                     # configure + build (Release)
 scripts/test.sh                      # run the test suite
 scripts/render-demo.sh demo.wav 4 sine   # MIDI notes -> engine -> WAV
 build/tools/zero-render-preset --engine chorus_poly --preset presets/chorus_poly/polar_keys.json --out out.wav
-build/tools/zero-panel-sim --engine chorus_poly     # the panel in a terminal
+build/tools/zero-panel-sim --picture                # the panel in a terminal, in real time
 build/tools/zero-oled-shot --out /tmp/shots         # PNG of every panel screen
+build/tools/zero-random-patch --engine viper --presets presets --out /tmp/rolls --count 8  # breed new patches
+scripts/test-parallel.sh                            # the same tests, all cores
 ```
 
 `libasound2-dev` is optional on a development host: without it the real-time ALSA backends are skipped and
@@ -192,14 +231,14 @@ src/
 ├── audio/      backend interface, ALSA backend, offline backend, WAV writer
 ├── midi/       event model, byte parser, ALSA sequencer backend
 ├── usb/        Tracker discovery by stable identity, reconnect state machine
-├── dsp/        oscillators, envelopes, filters
-├── engines/    the 19 engines (+ vendored cores behind narrow C bridges)
+├── dsp/        oscillators, envelopes, filters, effects, physical and voice models
+├── engines/    the 36 engines (+ vendored cores behind narrow C bridges)
 ├── ui/         panel model and view, SSD1306 framebuffer, GPIO input, settings, panel worker
 ├── link/       TRACK3R LINK protocol
 └── presets/    versioned JSON presets
-presets/        203 factory presets, one folder per engine
+presets/        2132 factory presets, one folder per engine
 hardware/       3D-printable enclosure (STL) and its install notes
-tools/          zero-os-daemon, zero-render-preset, zero-panel-sim, zero-oled-shot, zero-usb-diag, ...
+tools/          zero-os-daemon, zero-render-preset, zero-engine-bench, zero-panel-sim, zero-oled-shot, ...
 tests/          unit suites registered with CTest
 docs/           architecture, protocol, hardware, status, handoffs
 ```
@@ -211,13 +250,13 @@ claim of "tested" without an executed command.
 ## Quality and verification
 
 Simulator results are kept apart from real-hardware ones, and nothing is called "tested" without an executed command.
-The host suite is 36 suites, 287 cases; the same suites also
-run under ASan + UBSan and natively on the Pi Zero. The latest panel behaviour (macro edit, Preset preview) was installed on the bench board and confirmed there by its owner. Every check, the machine it ran on and what is still not covered by
+The host suite is 67 suites, 699 cases; the same suites also
+run under ASan + UBSan. Every check, the machine it ran on and what is still not covered by
 a physical test are in [Verification](docs/VERIFICATION.md); how to run the suites is in [Testing](docs/TESTING.md).
 
 ## Documentation
 
-[Architecture](docs/ARCHITECTURE.md) · [Engine SDK](docs/ENGINE_SDK.md) · [Porting an engine](docs/ENGINE_PORTING.md) ·
+[Architecture](docs/ARCHITECTURE.md) · [Engine SDK](docs/ENGINE_SDK.md) · [Engines](docs/ENGINES.md) · [Porting an engine](docs/ENGINE_PORTING.md) ·
 [Preset format](docs/PRESET_FORMAT.md) · [MIDI](docs/MIDI_IMPLEMENTATION.md) · [Macros](docs/MACROS_AND_CONTROLS.md) ·
 [Panel](docs/PANEL.md) · [Pinout](docs/PINOUT.md) · [TRACK3R integration](docs/TRACK3R_INTEGRATION.md) ·
 [LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) · [User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) · [Verification](docs/VERIFICATION.md) ·

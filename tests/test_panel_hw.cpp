@@ -130,7 +130,10 @@ ZERO_TEST(PanelHw, WorkerAppliesInputToModel) {
     PanelModel model(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     FakeInput input;
     Ssd1306Display display; // headless: flush() is a no-op
-    // Home -> Select (Engine screen) -> Down x2 -> Select picks "fm".
+    // Home -> Select (Engine screen) -> Down x2 -> Select picks the engine two entries further.
+    const auto& ids = model.engineIds();
+    const std::size_t start = static_cast<std::size_t>(std::find(ids.begin(), ids.end(), model.currentEngineId()) - ids.begin());
+    const std::string wanted = ids[(start + 2) % ids.size()];
     input.push(PanelAction::Select);
     input.push(PanelAction::Down);
     input.push(PanelAction::Down);
@@ -138,10 +141,10 @@ ZERO_TEST(PanelHw, WorkerAppliesInputToModel) {
     PanelWorker w(model, input, display);
     ZERO_CHECK(w.start());
     // Let the worker consume the queued actions.
-    for (int i = 0; i < 100 && model.currentEngineId() != "fm"; ++i)
+    for (int i = 0; i < 100 && model.currentEngineId() != wanted; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     w.stop();
-    ZERO_CHECK(model.currentEngineId() == "fm");
+    ZERO_CHECK(model.currentEngineId() == wanted);
     ZERO_CHECK(model.screen() == PanelScreen::Home);
 }
 
@@ -212,22 +215,38 @@ ZERO_TEST(PanelHw, HomeDrawsTheCpuReadoutOnlyWithLiveTelemetry) {
     EngineRegistry::instance().registerBuiltinEngines();
     PanelModel panel(EngineRegistry::instance(), ZERO_PRESETS_DIR);
     ZERO_CHECK(panel.selectEngine("sine"));
-    // The readout sits right of the preset name: x 80..124, y 30..39 (nothing else draws there).
-    auto litInReadout = [&](unsigned step) {
+    // The readout is the right end of the status row: what it says, and how much of it is lit.
+    unsigned lit = 0;
+    auto readout = [&](unsigned step) {
         panel.setTelemetry(scriptedTelemetry(step));
+        std::string text;
+        const gfx::TextProbe probe = [&](const gfx::TextMark& t) { if (t.box.y < 7 && t.box.x > 64) text += t.text; };
+        gfx::setTextProbe(&probe);
         Ssd1306Display d;
         drawPanel(panel, d);
-        unsigned n = 0;
-        for (unsigned y = 30; y < 40; ++y)
-            for (unsigned x = 80; x < 125; ++x) n += pixel(d, x, y) ? 1u : 0u;
-        return n;
+        gfx::setTextProbe(nullptr);
+        lit = 0;
+        for (unsigned y = 0; y < 7; ++y)
+            for (unsigned x = 88; x < 128; ++x) lit += pixel(d, x, y) ? 1u : 0u;
+        return text;
     };
-    ZERO_CHECK(litInReadout(0) == 0);              // offline: no number is invented
-    ZERO_CHECK(litInReadout(2) > 20);              // 28 %: text
-    ZERO_CHECK(litInReadout(6) > 20);              // stale: "CPU --" is drawn, not a stale number
-    const unsigned normal = litInReadout(2);
-    const unsigned hot = litInReadout(5);          // 96 %: inverted box, many more pixels lit
-    ZERO_CHECK(hot > normal + 100);
+    ZERO_CHECK(readout(0) == "AUDIO OFF");         // offline: no number is invented
+    ZERO_CHECK(readout(2) == "28%");
+    const unsigned normal = lit;
+    ZERO_CHECK(readout(6) == "--");                // stale: not the last number
+    ZERO_CHECK(readout(5) == "XRUN");              // news is more important than the load
+    PanelTelemetry hot = scriptedTelemetry(2);
+    hot.renderLoadPercent = 96;
+    hot.generation = 100;
+    PanelModel fresh(EngineRegistry::instance(), ZERO_PRESETS_DIR);
+    fresh.selectEngine("sine");
+    fresh.setTelemetry(hot);
+    Ssd1306Display d;
+    drawPanel(fresh, d);
+    unsigned box = 0;
+    for (unsigned y = 0; y < 7; ++y)
+        for (unsigned x = 88; x < 128; ++x) box += pixel(d, x, y) ? 1u : 0u;
+    ZERO_CHECK(box > normal + 30);                 // 96 %: dark on a lit box
 }
 
 ZERO_TEST(PanelHw, GraphicalViewRendersEveryScreenInsideTheFrame) {
@@ -242,22 +261,27 @@ ZERO_TEST(PanelHw, GraphicalViewRendersEveryScreenInsideTheFrame) {
         ZERO_CHECK(litPixels(d) > 100);          // never a blank screen
         frames.emplace_back(d.frame(), d.frame() + 1024);
     };
+    auto open = [&](HomeItem item) {
+        while (panel.screen() != PanelScreen::Home) panel.handleAction(PanelAction::Back);
+        while (panel.menuIndex() != static_cast<int>(item)) panel.handleAction(PanelAction::Next);
+        panel.handleAction(PanelAction::Select);
+    };
     snap(2);                                      // Home
-    panel.handleAction(PanelAction::Select); snap(2);  // Engine list
-    panel.handleAction(PanelAction::Back);
-    panel.handleAction(PanelAction::Down); snap(2);    // Preset list
-    panel.handleAction(PanelAction::Back);
-    panel.handleAction(PanelAction::Up); snap(2);      // Macros
-    panel.handleAction(PanelAction::Back);
-    panel.handleAction(PanelAction::Left);
+    for (HomeItem item : {HomeItem::Engine, HomeItem::Preset, HomeItem::Sound, HomeItem::Macros, HomeItem::Save,
+                          HomeItem::Settings}) {
+        open(item);
+        snap(2);
+    }
+    open(HomeItem::Performance);
+    ZERO_CHECK(panel.screen() == PanelScreen::Performance);
+    const std::size_t perf = frames.size();
     for (unsigned step = 0; step < kScriptedTelemetryCount; ++step) snap(step);   // Performance, all scenarios
     panel.handleAction(PanelAction::Select);
     for (unsigned step = 0; step < kScriptedTelemetryCount; ++step) snap(step);   // Details
     // Distinct screens look distinct.
-    ZERO_CHECK(frames[0] != frames[1]);
-    ZERO_CHECK(frames[1] != frames[2]);
-    ZERO_CHECK(frames[2] != frames[3]);
-    ZERO_CHECK(frames[4 + 2] != frames[4 + 5]);   // normal vs xrun telemetry
+    for (std::size_t i = 0; i < perf; ++i)
+        for (std::size_t k = i + 1; k < perf; ++k) ZERO_CHECK(frames[i] != frames[k]);
+    ZERO_CHECK(frames[perf + 2] != frames[perf + 5]);   // normal vs xrun telemetry
 }
 
 // ---- settings, idle timer, display controls, worker power policy ----
@@ -308,6 +332,8 @@ ZERO_TEST(PanelHw, SettingsFileRoundTripsAndSanitizes) {
     s.flip = true;
     s.reverseEncoder = true;
     s.usbMode = UsbMode::Audio;
+    s.scope = ScopeMode::Spectrum;
+    s.saver = SaverMode::Stars;
     ZERO_CHECK(savePanelSettings(path, s));
     PanelSettings back;
     ZERO_CHECK(loadPanelSettings(path, back));
@@ -326,6 +352,31 @@ ZERO_TEST(PanelHw, SettingsFileRoundTripsAndSanitizes) {
     PanelSettings eth;
     eth.usbMode = UsbMode::Audio;                          // file must override the in-memory value
     ZERO_CHECK(loadPanelSettings(path, eth) && eth.usbMode == UsbMode::Ethernet);
+    {   // A file from before the scope views and the screensaver: everything in it counts, the rest is the default.
+        std::FILE* old = std::fopen(path.c_str(), "w");
+        ZERO_CHECK(old != nullptr);
+        std::fputs("brightness=70\ndim_after_min=5\ndim_level=20\nsleep_after_min=30\nflip=1\nreverse_encoder=1\nblock=128\nusb_mode=audio\n", old);
+        std::fclose(old);
+        PanelSettings loaded;
+        ZERO_CHECK(loadPanelSettings(path, loaded));
+        PanelSettings want;
+        want.brightness = 70;
+        want.dimAfterMin = 5;
+        want.dimLevel = 20;
+        want.sleepAfterMin = 30;
+        want.flip = want.reverseEncoder = true;
+        want.blockFrames = 128;
+        want.usbMode = UsbMode::Audio;
+        ZERO_CHECK(loaded == want);
+        old = std::fopen(path.c_str(), "w");
+        ZERO_CHECK(old != nullptr);
+        std::fputs("scope=hologram\nsaver=7\nscope\n", old); // a word from another version changes nothing
+        std::fclose(old);
+        PanelSettings kept;
+        kept.scope = ScopeMode::XY;
+        kept.saver = SaverMode::Off;
+        ZERO_CHECK(loadPanelSettings(path, kept) && kept.scope == ScopeMode::XY && kept.saver == SaverMode::Off);
+    }
     // Garbage values are clamped; unknown keys and bad lines are ignored.
     std::FILE* f = std::fopen(path.c_str(), "w");
     ZERO_CHECK(f != nullptr);
@@ -403,7 +454,7 @@ ZERO_TEST(PanelHw, WorkerCallsTheSettingsListenerOnlyWhenASettingIsConfirmed) {
     std::atomic<unsigned> lastBlock{0};
     {   // Phase 1: navigate to PERIOD and preview 128 without confirming. All input goes through the worker.
         FakeInput input;
-        for (int i = 0; i < 4; ++i) input.push(PanelAction::Next);          // Home menu: Settings
+        for (int i = 0; i < kHomeItemCount - 1; ++i) input.push(PanelAction::Next);          // Home menu: Settings
         input.push(PanelAction::Select);
         for (int i = 0; i < static_cast<int>(SettingsRow::Period); ++i) input.push(PanelAction::Next);
         input.push(PanelAction::Select);                                      // edit
@@ -530,8 +581,8 @@ ZERO_TEST(PanelHw, WorkerPersistsConfirmedSettingsAndReloadsThem) {
         PanelWorker w(model, input, display);
         w.setSettingsPath(path); // file missing: defaults stay
         ZERO_CHECK(w.start());
-        // Home -> SETTINGS (4 turns + push), edit BRIGHTNESS down one step, confirm.
-        for (int i = 0; i < 4; ++i) input.push(PanelAction::Next);
+        // Home -> SETTINGS (last entry, + push), edit BRIGHTNESS down one step, confirm.
+        for (int i = 0; i < kHomeItemCount - 1; ++i) input.push(PanelAction::Next);
         input.push(PanelAction::Select);
         input.push(PanelAction::Select);
         input.push(PanelAction::Prev);

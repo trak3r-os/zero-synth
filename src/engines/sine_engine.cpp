@@ -1,232 +1,309 @@
 #include "engines/sine_engine.h"
 
-#include <algorithm>
-#include <cmath>
-
 namespace zero {
 
-SineEngine::SineEngine() : voices_(8) {
-    info_.id = "sine";
-    info_.name = "SINE";
-    info_.version = "0.2.0";
-    info_.author = "ZERO-OS contributors";
-    info_.license = "MIT";
-    info_.category = EngineCategory::Oscillator;
-    info_.maxVoices = 8;
-    info_.minSampleRate = 8000.0;
-    info_.maxSampleRate = 96000.0;
+using namespace dsp;
 
-    params_.define({sine_param::kAttack, "ATTACK", ParameterType::Continuous, 0.001f, 2.0f, 0.01f, "s"});
-    params_.define({sine_param::kDecay, "DECAY", ParameterType::Continuous, 0.001f, 2.0f, 0.2f, "s"});
-    params_.define({sine_param::kSustain, "SUSTAIN", ParameterType::Continuous, 0.0f, 1.0f, 0.8f, ""});
-    params_.define({sine_param::kRelease, "RELEASE", ParameterType::Continuous, 0.001f, 4.0f, 0.25f, "s"});
-    params_.define({sine_param::kVolume, "VOLUME", ParameterType::Continuous, 0.0f, 1.0f, 0.8f, ""});
-    params_.define({sine_param::kPan, "PAN", ParameterType::Continuous, -1.0f, 1.0f, 0.0f, ""});
-    params_.define({sine_param::kGlide, "GLIDE", ParameterType::Continuous, 0.0f, 1.0f, 0.0f, "s"});
-    // Detune in semitones, centered: default 0 st = 440 Hz at A4.
-    params_.define({sine_param::kDetune, "DETUNE", ParameterType::Continuous, -12.0f, 12.0f, 0.0f, "st"});
-    // MACRO1 is wired to vibrato depth (real DSP target); the rest are
-    // reserved for future engines but must remain loadable from presets.
-    for (ParameterId id = sine_param::kMacro1; id <= sine_param::kMacro8; ++id) {
-        params_.define({id, "MACRO" + std::to_string(id - sine_param::kMacro1 + 1),
-                        ParameterType::Continuous, 0.0f, 1.0f,
-                        id == sine_param::kMacro1 ? 0.0f : 0.5f, ""});
-    }
+namespace {
+constexpr float kGain = 0.46f;    // one full-velocity voice at VOLUME 0.8, centre pan: 0.26 peak
+constexpr float kMaxWidth = 9.0f; // cents between the two sides at WIDTH 1
+} // namespace
+
+SineEngine::SineEngine() : VaEngineBase("sine", "SINE", EngineCategory::Oscillator, 8) {
+    using namespace sine_param;
+    info_.version = "1.0.0";
+    info_.tagline = "Subs, organs, sines";
+
+    section("PARTIALS");
+    sub_ = add(kSub, "SUB 16'", 0.0f, 1.0f, 0.0f);
+    fifth_ = add(kFifth, "5TH 5 1/3", 0.0f, 1.0f, 0.0f);
+    fund_ = add(kFund, "FUND 8'", 0.0f, 1.0f, 1.0f);
+    h2_ = add(kH2, "HARM 2 4'", 0.0f, 1.0f, 0.0f);
+    h3_ = add(kH3, "HARM 3", 0.0f, 1.0f, 0.0f);
+    h4_ = add(kH4, "HARM 4 2'", 0.0f, 1.0f, 0.0f);
+    h6_ = add(kH6, "HARM 6", 0.0f, 1.0f, 0.0f);
+    h8_ = add(kH8, "HARM 8 1'", 0.0f, 1.0f, 0.0f);
+    section("SHAPE");
+    shape_ = add(kShape, "SHAPE", -1.0f, 1.0f, 0.0f);          // - tube warmth, + sine folding
+    color_ = add(kColor, "COLOR", -1.0f, 1.0f, 0.0f);          // - towards the sub, + upper harmonics
+    shapeEnv_ = add(kMacro6, "ENV>SHAPE", -1.0f, 1.0f, 0.0f);
+    velShape_ = add(kMacro8, "VEL>SHAPE", -1.0f, 1.0f, 0.0f);
+    modDecay_ = addExp(kModDecay, "MOD DECAY", 0.01f, 4.0f, 0.25f, "s");
+    perc_ = add(kPerc, "PERC", 0.0f, 1.0f, 0.0f);
+    percHarm_ = addEnum(kPercHarm, "PERC HARM", {"2ND", "3RD"}, 1);
+    air_ = add(kAir, "AIR", 0.0f, 1.0f, 0.0f);
+    section("ENV");
+    attack_ = add(kAttack, "ATTACK", 0.001f, 2.0f, 0.01f, "s");
+    decay_ = add(kDecay, "DECAY", 0.001f, 2.0f, 0.2f, "s");
+    sustain_ = add(kSustain, "SUSTAIN", 0.0f, 1.0f, 0.8f);
+    release_ = add(kRelease, "RELEASE", 0.001f, 4.0f, 0.25f, "s");
+    velAmount_ = add(kVelAmount, "VELOCITY", 0.0f, 1.0f, 1.0f);
+    click_ = add(kClick, "CLICK", 0.0f, 1.0f, 0.0f);
+    section("PITCH");
+    drop_ = add(kDrop, "DROP", -48.0f, 48.0f, 0.0f, "st");     // the note starts this far away and falls in
+    dropTime_ = addExp(kDropTime, "DROP TIME", 0.005f, 2.0f, 0.08f, "s");
+    detune_ = add(kDetune, "DETUNE", -12.0f, 12.0f, 0.0f, "st");
+    glide_ = add(kGlide, "GLIDE", 0.0f, 1.0f, 0.0f, "s");
+    mode_ = addEnum(kMode, "MODE", {"POLY", "MONO", "LEGATO"}, 0);
+    vibrato0_ = add(kMacro1, "VIBRATO", 0.0f, 1.0f, 0.0f, "st");
+    vibRate_ = addExp(kVibRate, "LFO RATE", 0.1f, 12.0f, 5.0f, "Hz");
+    tremoloP_ = add(kTremolo, "TREMOLO", 0.0f, 1.0f, 0.0f);
+    section("OUT");
+    volume_ = add(kVolume, "VOLUME", 0.0f, 1.0f, 0.8f);
+    pan_ = add(kPan, "PAN", -1.0f, 1.0f, 0.0f);
+    width_ = add(kWidth, "WIDTH", 0.0f, 1.0f, 0.0f);
+    keyLevel_ = add(kMacro7, "KEY LEVEL", -1.0f, 1.0f, 0.0f);  // +-6 dB per octave around C3
+
+    aliasMacro(kMacro2, "SHAPE", kShape);
+    aliasMacro(kMacro3, "COLOR", kColor);
+    aliasMacro(kMacro4, "DROP", kDrop);
+    aliasMacro(kMacro5, "DECAY", kDecay);
 }
 
-bool SineEngine::initialize(double sampleRate, unsigned int maxBlockSize) {
-    if (sampleRate < info_.minSampleRate || sampleRate > info_.maxSampleRate) return false;
-    sampleRate_ = sampleRate;
-    voices_.setMaxVoices(info_.maxVoices);
-    dspVoices_.assign(info_.maxVoices, Voice{});
-    for (auto& v : dspVoices_) {
-        v.osc.setSampleRate(sampleRate);
-        v.env.setSampleRate(sampleRate);
+bool SineEngine::onInitialize() {
+    for (std::size_t v = 0; v < voices_.size(); ++v) {
+        voices_[v].env.setSampleRate(sampleRate() / static_cast<float>(kTick)); // the envelope runs per tick
+        voices_[v].noise.seed(static_cast<std::uint32_t>(v) + 11u);
     }
-    blockBuffer_.assign(maxBlockSize, 0.0f);
-    applyParametersToVoices();
+    lfo_.seed(3);
+    clickCoef_ = decayCoef(0.007f, tickSeconds());
     return true;
 }
 
-void SineEngine::reset() {
-    voices_.allSoundOff();
-    voices_.setSustain(false);
-    for (auto& v : dspVoices_) {
-        v.osc.reset();
-        v.env.reset();
-        v.note = -1;
-        v.gliding = false;
-        v.lfoPhase = 0.0f;
+void SineEngine::onReset() {
+    lfo_.reset();
+    lastNote_ = -1.0f;
+}
+
+void SineEngine::onParameter(unsigned index) {
+    if (index == attack_ || index == decay_ || index == sustain_ || index == release_) envDirty_ = true;
+    if (index == mode_) setVoiceMode(static_cast<VoiceMode>(pi(mode_)));
+}
+
+void SineEngine::onControl() {
+    const float dt = tickSeconds();
+    if (envDirty_) {
+        envDirty_ = false;
+        for (Voice& v : voices_)
+            // RC segments: a longer decay so that DECAY feels like the straight
+            // line it used to be, a shorter release because it ends ~1.6x late.
+            v.env.setAdsr(target(attack_), target(decay_) * 1.4f, target(sustain_), target(release_) * 0.62f);
     }
+    glideCoef_ = glideCoef(p(glide_), dt);
+    modCoef_ = decayCoef(p(modDecay_), dt);
+    dropCoef_ = decayCoef(p(dropTime_), dt);
+
+    // COLOR leans on the drawbars: down adds sub, up fills in a saw-like series.
+    const float c = p(color_), up = c > 0.0f ? c : 0.0f, down = c < 0.0f ? -c : 0.0f;
+    level_ = {p(sub_) + 1.1f * down, p(fifth_),
+              p(fund_) * (1.0f - 0.35f * down), p(h2_) * (1.0f - down) + 0.62f * up,
+              p(h3_) * (1.0f - down) + 0.45f * up, p(h4_) * (1.0f - down) + 0.34f * up,
+              p(h6_) * (1.0f - down) + 0.25f * up, p(h8_) * (1.0f - down) + 0.18f * up};
+    percLevel_ = p(perc_);
+    percIndex_ = pi(percHarm_) == 0 ? 3u : 4u;
+    float sum = percLevel_ * 0.5f;
+    for (float g : level_) sum += g;
+    // Adding drawbars gets louder, but far slower than their sum.
+    const float norm = sum > 1.0f ? 1.0f / (1.0f + 0.6f * (sum - 1.0f)) : 1.0f;
+    for (float& g : level_) g *= norm;
+    percLevel_ *= norm;
+
+    const float lfo = lfo_.tick(p(vibRate_), dt, LfoShape::Sine);
+    vibrato_ = lfo * clampf(p(vibrato0_) + 0.45f * modWheel(), 0.0f, 1.45f);
+    tremolo_ = 1.0f - p(tremoloP_) * 0.45f * (1.0f + lfo);
+
+    const std::uint32_t angle = static_cast<std::uint32_t>((p(pan_) + 1.0f) * 536870912.0f); // 0..1/4 turn
+    panL_ = sinTurn32(0x40000000u - angle);
+    panR_ = sinTurn32(angle);
+    stereo_ = p(width_) > 0.001f;
 }
 
-void SineEngine::applyParametersToVoices() {
-    float a = params_.getReal(sine_param::kAttack);
-    float d = params_.getReal(sine_param::kDecay);
-    float s = params_.getReal(sine_param::kSustain);
-    float r = params_.getReal(sine_param::kRelease);
-    for (auto& v : dspVoices_) {
-        v.env.setAttack(a);
-        v.env.setDecay(d);
-        v.env.setSustain(s);
-        v.env.setRelease(r);
+void SineEngine::voiceStart(unsigned v, int note, float velocity, bool legato) {
+    Voice& s = voices_[v];
+    const float n = static_cast<float>(note);
+    if (!s.active) {
+        s.pitch.jump(lastNote_ >= 0.0f && target(glide_) > 0.002f ? lastNote_ : n);
+        s.phase[0] = s.phase[1] = 0;
+        s.env.reset();
+        s.amp.snap(0.0f);
+        s.clickAmp.snap(0.0f);
+        s.air.snap(0.0f);
+        s.clickLp = 0.0f;
+        s.airFilter.reset();
+        s.fresh = true; // the first control tick sets every ramp at its target
+    } else if (target(glide_) <= 0.002f) {
+        s.pitch.jump(n);
     }
-    masterVolume_ = params_.getReal(sine_param::kVolume);
+    s.pitch.goal = n;
+    s.note = lastNote_ = n;
+    s.velocity = velocity;
+    s.active = true;
+    s.ending = false;
+    if (legato) return;
+    s.env.noteOn();
+    s.mod.trigger();
+    s.drop.trigger();
+    s.click.trigger();
 }
 
-float SineEngine::voiceFrequency(const Voice& v) const {
-    float bendSt = pitchBend_ / 8192.0f * bendRangeSemitones_;
-    float detuneSt = params_.getReal(sine_param::kDetune);
-    // MACRO1 = vibrato depth: up to +/-1 semitone at 5 Hz.
-    float vibDepth = params_.getReal(sine_param::kMacro1);
-    float vibSt = vibDepth * std::sin(2.0f * 3.14159265f * v.lfoPhase);
-    return v.baseFreq * std::pow(2.0f, (bendSt + detuneSt + vibSt) / 12.0f);
+void SineEngine::voiceKill(unsigned v) {
+    voices_[v].active = false;
+    voices_[v].env.reset();
+    voices_[v].amp.snap(0.0f);
 }
 
-void SineEngine::startVoice(unsigned int slot, int note, float velocity) {
-    Voice& v = dspVoices_[slot];
-    v.note = note;
-    v.velocity = velocity;
-    // baseFreq stays the pure note frequency; bend/detune/vibrato on top.
-    v.baseFreq = static_cast<float>(noteToFrequency(note));
-    float target = voiceFrequency(v);
-    float glide = params_.getReal(sine_param::kGlide);
-    if (glide > 0.0001f && v.currentFreq > 0.0f && v.env.active()) {
-        v.glideTarget = target;
-        v.gliding = true; // slew per sample in process()
+void SineEngine::voiceControl(unsigned v) {
+    Voice& s = voices_[v];
+    if (s.ending) { s.active = false; return; }
+    const float env = s.env.next();
+    s.ending = !s.env.active();
+    const float mod = s.mod.tick(modCoef_);
+    const float drop = s.drop.tick(dropCoef_);
+    const float click = s.click.tick(clickCoef_);
+
+    const float key = s.pitch.tick(glideCoef_);
+    const float hz = noteToHz(key + bend() + p(detune_) + vibrato_ + p(drop_) * drop);
+    const float half = 0.5f * hz;
+    if (stereo_) {
+        const float spread = p(width_) * kMaxWidth * (0.5f / 1731.23f); // cents -> small ratio
+        s.inc[0] = static_cast<std::uint32_t>(clampf(half * (1.0f - spread) * invSampleRate(), 0.0f, 0.24f) * 4294967296.0f);
+        s.inc[1] = static_cast<std::uint32_t>(clampf(half * (1.0f + spread) * invSampleRate(), 0.0f, 0.24f) * 4294967296.0f);
     } else {
-        v.currentFreq = target;
-        v.osc.setFrequency(target);
-        v.gliding = false;
+        s.inc[0] = s.inc[1] = static_cast<std::uint32_t>(clampf(half * invSampleRate(), 0.0f, 0.24f) * 4294967296.0f);
+        s.phase[1] = s.phase[0];
     }
-    v.osc.reset();
-    v.env.noteOn();
+
+    const auto set = [&s](Ramp& ramp, float value) {
+        if (s.fresh) ramp.snap(value);
+        else ramp.to(value, kInvTick);
+    };
+    // Partials fade out below Nyquist; the shaper below gets the rest.
+    const float top = 0.44f * sampleRate();
+    for (unsigned k = 0; k < kPartials; ++k) {
+        float g = level_[k];
+        if (k == percIndex_) g += percLevel_ * mod;
+        const float f = half * static_cast<float>(kMult[k]);
+        if (f > 0.7f * top) g *= clampf((top - f) / (0.3f * top), 0.0f, 1.0f);
+        set(s.gain[k], g);
+    }
+
+    // Folding adds about 2*pi*turns harmonics: keep them inside the band.
+    const float shape = clampf(p(shape_) + p(shapeEnv_) * mod + p(velShape_) * (s.velocity - 0.5f) + 0.35f * pressure(), -1.0f, 1.0f);
+    s.asym = shape < 0.0f;
+    const float amount = shape < 0.0f ? -shape : shape;
+    if (s.asym) {
+        const float d = 1.0f + 2.6f * amount, b = 0.62f * amount;
+        set(s.drive, d);
+        set(s.bias, b);
+        set(s.offset, satCubic(b));
+    } else {
+        const float room = clampf((top / (hz > 1.0f ? hz : 1.0f) - 1.5f) * 0.16f, 0.12f, 4.0f);
+        const float turns = 0.25f + (0.12f + 2.0f * amount) * amount;
+        set(s.drive, turns < room ? turns : room);
+        set(s.bias, 0.0f);
+        set(s.offset, 0.0f);
+    }
+    set(s.mix, clampf(4.0f * amount, 0.0f, 1.0f));
+    s.fresh = false;
+
+    const float vel = 1.0f - p(velAmount_) * (1.0f - s.velocity);
+    const float keyDb = 6.0f * p(keyLevel_) * clampf((key - 48.0f) * (1.0f / 12.0f), -3.0f, 3.0f);
+    const float gain = kGain * vel * p(volume_) * tremolo_ * (keyDb == 0.0f ? 1.0f : clampf(dbToGain(keyDb), 0.0f, 1.6f));
+    s.amp.to(env * gain, kInvTick);
+    s.clickAmp.to(click * p(click_) * vel * p(volume_) * 0.5f, kInvTick);
+    const float air = p(air_);
+    s.air.to(air * 1.6f, kInvTick);
+    if (air > 0.0f) s.airFilter.set(2.0f * hz, 0.93f, invSampleRate(), kInvTick);
 }
 
-void SineEngine::noteOn(int note, float velocity, std::uint32_t /*sampleOffset*/) {
-    if (note < 0 || note > 127) return;
-    int slot = voices_.noteOn(note, velocity);
-    if (slot >= 0) startVoice(static_cast<unsigned int>(slot), note, velocity);
+void SineEngine::renderSide(Voice& s, unsigned side, Ramp (&gain)[kPartials], float* out, unsigned n) const {
+    const std::uint32_t phase = s.phase[side], inc = s.inc[side];
+    Partial held;
+    bool pending = false;
+    for (unsigned k = 0; k < kPartials; ++k) {
+        const float g = gain[k].value, dg = gain[k].inc;
+        gain[k].value = g + dg * static_cast<float>(n);
+        if (g < 1.0e-5f && dg <= 0.0f) continue;
+        Partial part;
+        part.start(phase * kMult[k], inc * kMult[k], g, dg);
+        if (pending) addPartials(out, held, part, n);
+        else held = part;
+        pending = !pending;
+    }
+    if (pending) addPartial(out, held, n);
+    s.phase[side] = phase + inc * n;
 }
 
-void SineEngine::noteOff(int note, std::uint32_t /*sampleOffset*/) {
-    int slot = voices_.noteOff(note);
-    if (slot < 0) return;
-    // With the sustain pedal held the envelope must NOT enter release yet.
-    if (!voices_.slot(static_cast<unsigned>(slot)).sustaining)
-        dspVoices_[static_cast<unsigned int>(slot)].env.noteOff();
-}
+void SineEngine::voiceRender(unsigned v, float* l, float* r, unsigned n) {
+    Voice& s = voices_[v];
+    float buf[2][kTick] = {};
+    const unsigned sides = stereo_ ? 2u : 1u;
+    if (stereo_) {
+        Ramp copy[kPartials];
+        for (unsigned k = 0; k < kPartials; ++k) copy[k] = s.gain[k];
+        renderSide(s, 1, copy, buf[1], n);
+    }
+    renderSide(s, 0, s.gain, buf[0], n);
 
-void SineEngine::handleEvent(const MidiEvent& event) {
-    switch (event.type) {
-    case MidiEventType::NoteOn:
-        if (event.data2 > 0) noteOn(event.data1, event.data2 / 127.0f, event.sampleOffset);
-        else noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::NoteOff:
-        noteOff(event.data1, event.sampleOffset);
-        break;
-    case MidiEventType::PitchBend:
-        pitchBend_ = event.pitchBend;
-        for (unsigned int i = 0; i < dspVoices_.size(); ++i) {
-            const VoiceSlot& s = voices_.slot(i);
-            if (s.active || s.sustaining) {
-                Voice& v = dspVoices_[i];
-                v.glideTarget = voiceFrequency(v);
-                if (!v.gliding) {
-                    v.currentFreq = v.glideTarget;
-                    v.osc.setFrequency(v.currentFreq);
+    // Local copies below: through the members every sample would go to memory and back.
+    if (s.air.value > 1.0e-4f || s.air.inc > 0.0f) {
+        SvfFilter filter = s.airFilter;
+        Ramp level = s.air;
+        for (unsigned i = 0; i < n; ++i) {
+            filter.tick(s.noise.next());
+            const float a = filter.bp * level.next();
+            buf[0][i] += a;
+            buf[1][i] += a;
+        }
+        s.airFilter = filter;
+        s.air = level;
+    }
+
+    if (s.mix.value > 1.0e-4f || s.mix.inc > 0.0f) {
+        Ramp drive, mix, bias, offset;
+        for (unsigned side = 0; side < sides; ++side) {
+            float* x = buf[side];
+            drive = s.drive; mix = s.mix; bias = s.bias; offset = s.offset;
+            if (s.asym) {
+                for (unsigned i = 0; i < n; ++i) {
+                    const float y = satCubic(x[i] * drive.next() + bias.next()) - offset.next();
+                    x[i] += (y - x[i]) * mix.next();
                 }
-            }
-        }
-        break;
-    case MidiEventType::ControlChange:
-        if (event.data1 == 64) {
-            bool pedal = event.data2 >= 64;
-            voices_.setSustain(pedal);
-            if (!pedal) {
-                // Pedal up: every pedal-held voice now enters release.
-                for (unsigned int i = 0; i < dspVoices_.size(); ++i)
-                    if (voices_.slot(i).releasing)
-                        dspVoices_[i].env.noteOff();
-            }
-        } else if (event.data1 == 123) {
-            voices_.allNotesOff();
-        } else if (event.data1 == 120) {
-            voices_.allSoundOff();
-        }
-        break;
-    default:
-        break;
-    }
-}
-
-void SineEngine::setParameter(ParameterId id, float normalizedValue) {
-    params_.setNormalized(id, normalizedValue);
-    applyParametersToVoices();
-}
-
-float SineEngine::getParameter(ParameterId id) const {
-    return params_.getNormalized(id);
-}
-
-void SineEngine::process(float* left, float* right, unsigned int frames) {
-    if (frames > blockBuffer_.size()) frames = static_cast<unsigned int>(blockBuffer_.size());
-    float* buf = blockBuffer_.data();
-    for (unsigned int i = 0; i < frames; ++i) buf[i] = 0.0f;
-
-    float pan = params_.getReal(sine_param::kPan);
-    // Constant-power pan.
-    float panAngle = (pan + 1.0f) * 0.25f * 3.14159265f;
-    float panL = std::cos(panAngle);
-    float panR = std::sin(panAngle);
-
-    const float glide = std::max(0.001f, params_.getReal(sine_param::kGlide));
-    // Per-sample glide coefficient: time constant = glide seconds,
-    // independent of block size.
-    const float glideK = glide > 0.0001f
-                             ? 1.0f - std::exp(-1.0f / (glide * static_cast<float>(sampleRate_)))
-                             : 1.0f;
-    const float lfoInc = 5.0f / static_cast<float>(sampleRate_); // 5 Hz vibrato
-
-    for (unsigned int v = 0; v < dspVoices_.size(); ++v) {
-        const VoiceSlot& slot = voices_.slot(v);
-        if (!slot.active && !slot.sustaining && !slot.releasing) continue;
-        Voice& voice = dspVoices_[v];
-
-        for (unsigned int i = 0; i < frames; ++i) {
-            if (voice.gliding) {
-                voice.currentFreq += (voice.glideTarget - voice.currentFreq) * glideK;
-                if (std::fabs(voice.glideTarget - voice.currentFreq) <
-                    std::fabs(voice.glideTarget) * 0.0005f) {
-                    voice.currentFreq = voice.glideTarget;
-                    voice.gliding = false;
+            } else {
+                for (unsigned i = 0; i < n; ++i) {
+                    const float y = sinTurn32(turnsToPhase(x[i] * drive.next()));
+                    x[i] += (y - x[i]) * mix.next();
                 }
+                bias.value += bias.inc * static_cast<float>(n);
+                offset.value += offset.inc * static_cast<float>(n);
             }
-            voice.lfoPhase += lfoInc;
-            if (voice.lfoPhase >= 1.0f) voice.lfoPhase -= 1.0f;
-            voice.osc.setFrequency(voice.gliding ? voice.currentFreq : voiceFrequency(voice));
-
-            float s = voice.osc.processSample();
-            float e = voice.env.process();
-            // 1/8 per-voice gain: a full 8-voice chord at max velocity stays
-            // below full scale at the source (0.125 * 8 * 1.0 * volume).
-            buf[i] += 0.125f * s * e * voice.velocity * masterVolume_; // accumulate, never overwrite
         }
-
-        // Free the slot once the release envelope is done.
-        if (!voice.env.active()) {
-            VoiceSlot& s = voices_.slot(v);
-            s.releasing = false;
-            s.sustaining = false;
-            s.active = false;
-            voice.note = -1;
-        }
+        s.drive = drive; s.mix = mix; s.bias = bias; s.offset = offset;
+    } else {
+        for (Ramp* ramp : {&s.drive, &s.bias, &s.offset}) ramp->value += ramp->inc * static_cast<float>(n);
+        s.mix.value = 0.0f;
     }
 
-    for (unsigned int i = 0; i < frames; ++i) {
-        left[i] += buf[i] * panL;
-        right[i] += buf[i] * panR;
+    const float* right = buf[sides - 1u];
+    const float pl = panL_, pr = panR_;
+    Ramp amp = s.amp;
+    for (unsigned i = 0; i < n; ++i) {
+        const float a = amp.next();
+        l[i] += buf[0][i] * a * pl;
+        r[i] += right[i] * a * pr;
+    }
+    s.amp = amp;
+    if (s.clickAmp.value > 1.0e-5f || s.clickAmp.inc > 0.0f) {
+        Ramp level = s.clickAmp;
+        float lp = s.clickLp;
+        for (unsigned i = 0; i < n; ++i) { // a few ms of dull noise: beater / key contact
+            lp += (s.noise.next() - lp) * 0.35f;
+            const float c = lp * level.next();
+            l[i] += c * pl;
+            r[i] += c * pr;
+        }
+        s.clickAmp = level;
+        s.clickLp = lp;
     }
 }
 

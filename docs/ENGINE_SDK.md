@@ -31,9 +31,27 @@ engines without sharing a C++ ABI across toolchains:
 First generation ships **static engines only** (simpler validation), as
 decided in the roadmap.
 
-## Current engine notes
+## Building blocks for new engines
 
-- **SINE** (id `sine`, v0.2.0): 8 voices; MACRO1 is wired to vibrato depth
-  (5 Hz, up to ±1 st); MACRO2..8 are reserved (loadable from presets, no DSP
-  target yet). Detune is ±12 st, default 0 st (A4 = 440 Hz). Glide is a
-  per-sample exponential slew, independent of block size.
+- `src/engines/va_engine_base.{h,cpp}` — `VaEngineBase`. Owns everything that is
+  not sound design: descriptors, parameter smoothing, MIDI, voice allocation and
+  stealing, sustain, mono and legato priority, a control clock of 16 samples, DC
+  blocking and the output limiter. A derived engine starts, controls and renders
+  voices. `p()` is the smoothed value, `target()` the value as set, `pi()` an
+  enum index. In `voiceStart()` read `target()` for anything latched per note
+  (glide time, envelope times): `p()` may still be on its way.
+- `src/engines/fx_rack_engine.{h,cpp}` — wraps any engine in the effects rack
+  (parameter ids 101..109). The registry applies it to every built-in engine.
+- `src/dsp/` — oscillators, ladder / diode / state-variable filters, envelopes,
+  effects, modal banks, strings, waveguides, reed, horn, flap and glottal models,
+  and `fast_math.h` with cheap replacements for libm.
+- `src/core/patch_randomizer.{h,cpp}` — breeds patches for any engine from its
+  presets and auditions them on a scratch instance. An engine needs no code for
+  it, only descriptors with a `group` and a few presets.
+
+`process()` **adds** into the buffers it is given; the caller clears them.
+
+What a new engine must pass: the `EngineStress` suite (runs for every registered
+engine), `zero-engine-check --presets presets --engine ID`, and
+`zero-engine-bench --engine ID --presets presets` **on a Pi Zero** (the project
+keeps every factory preset at or below 60 % of the CPU at full polyphony).
