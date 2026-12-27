@@ -24,5 +24,6 @@ else
   echo "i2c-tools not installed; run scripts/install-dependencies.sh"
 fi
 
-echo "GPIO pins used by ZERO-OS: GPIO2/3 (I2C OLED), GPIO17/27/22 (encoder)."
-echo "No config.txt changes required; I2S DAC uses GPIO18/19/20/21 when enabled later."
+echo "GPIO pins used by ZERO-OS: GPIO2/3 (I2C OLED), GPIO4/14/17 (encoder CLK/DT/KEY)."
+echo "GPIO14 is the serial console until sudo scripts/free-uart.sh has run."
+echo "I2S DAC uses GPIO18/19/20/21 when enabled later."

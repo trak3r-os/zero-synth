@@ -136,8 +136,8 @@ GPIO14 is the serial console by default: `scripts/free-uart.sh` gives it up (bac
 ### Enclosure
 
 [hardware/enclosure/](hardware/enclosure/) holds the print-ready STL files: a tub (133 × 118 × 36.2 mm) with
-screw bosses and side vents, a lid (133 × 118 × 4.9 mm) with the OLED window and screw holes, and an
-encoder knob (18 × 18 × 12 mm). The image is a render of those STL files.
+screw bosses, side vents and openings for the connectors, a lid (133 × 118 × 4.9 mm) with the OLED window, and
+a knob (18 × 18 × 12 mm) for a 6 mm D shaft. The image is a render of those STL files. Nobody has printed them yet.
 
 ![ZERO-OS enclosure: tub, lid and knob](docs/images/enclosure.png)
 

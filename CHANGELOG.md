@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — enclosure that fits, hardware notes corrected, 2026-12-27
+
+- **New enclosure files** in `hardware/enclosure/`. The USB and HDMI openings line up with the connectors, the lid
+  screws hold in the plastic, the neck of the encoder fits through the lid and the knob grips a D shaft. All three lie
+  on the bed the right way round. Checked on the computer, not printed yet.
+- `scripts/setup-hardware.sh` printed the encoder pins of an early proposal. It prints GPIO4/14/17 now, as in
+  `docs/PINOUT.md`, and points to `scripts/free-uart.sh`.
+- `docs/HARDWARE.md` no longer lists the SH1106: there is no driver for it.
+
 ## Unreleased — 36 engines, 2132 presets, effects, randomizer, new panel, 2026-12-26
 
 Designed and checked by measurement; nobody has listened to the new engines or presets yet. Evidence:

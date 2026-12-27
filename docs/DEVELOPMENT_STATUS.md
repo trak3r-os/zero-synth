@@ -1,5 +1,13 @@
 # DEVELOPMENT STATUS — ZERO-OS
 
+## 2026-12-27 — enclosure files redrawn
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Fit of the enclosure | **checked on the computer** | closed meshes; no overlap between tub, lid and knob and models of the Pi Zero, its largest plugs, the OLED, the encoder with its nut and the screws, except the thread the screws cut; openings within 0.02 mm of the Raspberry Pi drawing (`tools/zero-case/make.py` in the o3chords-web repository) |
+| A printed enclosure | **not tested** | nobody has printed it; connector heights, encoder height and OLED module size are usual values, not measured on the bench unit |
+| `scripts/setup-hardware.sh` | **syntax checked** | only its closing messages changed; not run on the board |
+
 ## 2026-12-26 — 36 engines, 2132 presets, effects rack, randomizer
 
 17 new engines (9 synths, 8 simulators), the 19 existing ones rebuilt or extended, an effects rack around every engine, a

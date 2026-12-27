@@ -9,11 +9,10 @@
 
 | Part | Interface | Notes |
 |---|---|---|
-| OLED SSD1306 128x64 | I2C, addr 0x3C | primary display |
-| OLED SH1106 128x64 | I2C, addr 0x3C | alternative controller |
-| Rotary encoder EC11 | GPIO (A/B/SW) | with pull-ups, 3.3 V only |
+| OLED SSD1306 128x64 | I2C, addr 0x3C | the only supported display; there is no driver for the SH1106 |
+| Rotary encoder EC11 | GPIO4 (CLK), GPIO14 (DT), GPIO17 (KEY) | with pull-ups, 3.3 V only; see [PINOUT](PINOUT.md) |
 | DAC PCM5102A | I2S (GPIO18/19/20/21) | line out |
-| MIDI TRS IN/OUT | UART GPIO14/15 via proper MIDI opto circuit | 3.3 V logic, 5 V-tolerant circuit per MIDI spec |
+| MIDI TRS IN/OUT | UART GPIO14/15 via proper MIDI opto circuit | 3.3 V logic, 5 V-tolerant circuit per MIDI spec; not together with the encoder, which uses GPIO14 |
 
 ## Rules
 
