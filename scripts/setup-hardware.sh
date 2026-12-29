@@ -26,4 +26,4 @@ fi
 
 echo "GPIO pins used by ZERO-OS: GPIO2/3 (I2C OLED), GPIO4/14/17 (encoder CLK/DT/KEY)."
 echo "GPIO14 is the serial console until sudo scripts/free-uart.sh has run."
-echo "I2S DAC uses GPIO18/19/20/21 when enabled later."
+echo "I2S DAC (optional): BCK GPIO18, LRCK GPIO19, DIN GPIO21, SCK to GND. See docs/PINOUT.md."

@@ -25,14 +25,17 @@ Select, long press (>= 600 ms) = Back. **Note:** GPIO14 was previously
 proposed as MIDI DIN TX — that optional DIN MIDI is dropped on this unit
 (USB gadget MIDI is the transport); do not use GPIO14 for both.
 
-## I2S DAC (PCM5102A, optional)
+## I2S DAC (PCM5102A, optional, not tested on this unit)
 
-| Signal | GPIO | Physical pin |
+| DAC | Pi Zero | Physical pin |
 |---|---|---|
-| BCK | GPIO18 | 12 |
-| LRCK | GPIO19 | 35 |
-| DIN | GPIO20 | 38 |
-| SCK | GPIO21 | 40 (optional) |
+| BCK | GPIO18 (PCM_CLK) | 12 |
+| LRCK | GPIO19 (PCM_FS) | 35 |
+| DIN | GPIO21 (PCM_DOUT) | 40 |
+| SCK | GND | not a GPIO |
+
+DIN is the data input of the DAC, so it goes to the data **output** of the Pi, GPIO21. GPIO20 (PCM_DIN) is the
+Pi's own input: leave it free.
 
 ## MIDI DIN (optional, not on this unit)
 
