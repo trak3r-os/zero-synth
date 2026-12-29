@@ -21,7 +21,7 @@
 <sub>Every picture of the panel on this page is made of the firmware's own frames, drawn by the code that drives the OLED,
 with the engine really playing (`zero-oled-shot`). They are renders, not photographs.</sub>
 
-**[Engines](#engines)** · **[Panel](#the-panel-oled--encoder)** · **[On the board](#measured-on-the-board)** · **[Quick start](#quick-start)** · **[Documentation](#documentation)**
+**[Page and sounds](https://o3chords.com/zero-synth/)** · **[Engines](#engines)** · **[Panel](#the-panel-oled--encoder)** · **[On the board](#measured-on-the-board)** · **[Quick start](#quick-start)** · **[Documentation](#documentation)**
 
 </div>
 
@@ -261,6 +261,17 @@ a physical test are in [Verification](docs/VERIFICATION.md); how to run the suit
 [Panel](docs/PANEL.md) · [Pinout](docs/PINOUT.md) · [TRACK3R integration](docs/TRACK3R_INTEGRATION.md) ·
 [LINK protocol](docs/TRACK3R_LINK_PROTOCOL.md) · [User manual](docs/USER_MANUAL.md) · [Testing](docs/TESTING.md) · [Verification](docs/VERIFICATION.md) ·
 [Performance](docs/PERFORMANCE.md) · [Project map](docs/ROADMAP.md)
+
+<!-- o3chords: the nine notes -->
+## One note of a chord
+
+Every project at [o3chords.com](https://o3chords.com/) is a note, and three notes make a chord. zero-synth is the G of C major.
+
+| Chord | | | |
+|---|---|---|---|
+| **C major** | **C** · [o3Chords](https://o3chords.com/)<br>a chord instrument you build | **E** · [rpi-audio](https://o3chords.com/rpi-audio/)<br>a USB audio box on a Raspberry Pi 5 | **G** · **zero-synth**<br>a synth on a Raspberry Pi Zero |
+| **F major** | **F** · [track3r-os](https://o3chords.com/track3r-os/)<br>firmware for the Polyend Tracker | **A** · [o3-303](https://o3chords.com/o3-303/)<br>the Tracker as an acid bass machine | **C** · [o3-voc03er](https://o3chords.com/o3-voc03er/)<br>the Tracker as a vocoder |
+| **G major** | **B** · [o3-sdk](https://o3chords.com/o3-sdk/)<br>the kit to write your own | **D** · [ScratchTJ](https://o3chords.com/scratchtj/)<br>a scratch deck you can print | **G** · [KuboShow](https://o3chords.com/kuboshow/)<br>live visuals and projection mapping |
 
 ## License
 
