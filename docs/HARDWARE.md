@@ -11,7 +11,7 @@
 |---|---|---|
 | OLED SSD1306 128x64 | I2C, addr 0x3C | the only supported display; there is no driver for the SH1106 |
 | Rotary encoder EC11 | GPIO4 (CLK), GPIO14 (DT), GPIO17 (KEY) | with pull-ups, 3.3 V only; see [PINOUT](PINOUT.md) |
-| DAC PCM5102A | I2S: GPIO18 (BCK), GPIO19 (LRCK), GPIO21 (DIN); SCK to GND | line out, not tested; see [PINOUT](PINOUT.md) |
+| DAC PCM5102A | I2S: GPIO18 (BCK), GPIO19 (LRCK), GPIO21 (DIN); SCK to GND | line out, not tested; wiring and setup in [PINOUT](PINOUT.md#i2s-dac-pcm5102a-optional-not-tested-on-this-unit) |
 | MIDI TRS IN/OUT | UART GPIO14/15 via proper MIDI opto circuit | 3.3 V logic, 5 V-tolerant circuit per MIDI spec; not together with the encoder, which uses GPIO14 |
 
 ## Rules

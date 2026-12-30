@@ -9,7 +9,8 @@
   `docs/PINOUT.md`, and points to `scripts/free-uart.sh`.
 - `docs/HARDWARE.md` no longer lists the SH1106: there is no driver for it.
 - The pins of the optional I2S DAC were wrong in `docs/PINOUT.md` and `docs/HARDWARE.md`: DIN goes to GPIO21, not
-  GPIO20, and SCK goes to GND. `scripts/setup-hardware.sh` prints the same pins. Not tested with a DAC yet.
+  GPIO20, and SCK goes to GND. `scripts/setup-hardware.sh` prints the same pins. `docs/PINOUT.md` also
+  explains how to enable the DAC. Not tested with a DAC yet.
 
 ## Unreleased — 36 engines, 2132 presets, effects, randomizer, new panel, 2026-12-26
 
